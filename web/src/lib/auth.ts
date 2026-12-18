@@ -17,6 +17,11 @@ export interface CurrentUser {
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
+    // 免登录模式（构建期 NEXT_PUBLIC_NO_AUTH=1）：没有真实 token 时返回占位值，
+    // 让客户端路由守卫放行。后端对应开关是 ARTEX_NO_AUTH，两者需同时开启。
+    if (process.env.NEXT_PUBLIC_NO_AUTH === "1") {
+      return localStorage.getItem(TOKEN_KEY) ?? "no-auth";
+    }
     // Mock demo：无真实登录，返回一个假 token 让路由守卫放行、直接进主界面。
     return localStorage.getItem(TOKEN_KEY) ?? (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null);
   },
@@ -36,6 +41,10 @@ export const auth = {
   getCurrentUser(): CurrentUser | null {
     const token = this.getToken();
     if (!token) return null;
+    // 免登录模式：占位 token 不是 JWT，直接给一个本地操作员身份用于界面展示。
+    if (process.env.NEXT_PUBLIC_NO_AUTH === "1") {
+      return { id: "1", name: "local", username: "local", email: "", avatar: "", role: "operator" };
+    }
     try {
       const parts = token.split(".");
       if (parts.length !== 3) return null;

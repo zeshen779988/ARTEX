@@ -254,9 +254,17 @@ type Manager struct {
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
 	globalProxy string
+	// vpnProxy 是「VPN 出口代理」:只让 LLM(模型)请求走它,填本机 VPN 客户端的
+	// 混合端口即可(如 7890)。与 globalProxy(目标流量)、webSearchProxy(搜索)独立。
+	vpnProxy string
 	// taskProxy 期 3b 按任务 MITM 实例管理器(见 taskproxy.go);nil = 关闭
 	// (ARTEX_TASK_PROXY=off 或端口池非法)。worker 流量经任务实例 → 任务隧道。
 	taskProxy *taskProxyManager
+	// surface 把任务 MITM 录到的流量异步提升为 endpoint 资产(见 surface.go)。
+	surface *surfaceIngest
+	// er 是应急响应引擎(攻击事件实时聚合,见 emergency.go)。所有录制流量都经
+	// RecordHook 转发给它;nil 时应急响应大屏只读历史数据。
+	er *EREngine
 }
 
 // Settings keys the UI toggles at runtime.
@@ -272,13 +280,19 @@ const (
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
 	settingGlobalProxy = "global_proxy"
-	settingWorkers     = "workers"
-	settingLLMRecord   = "llm_record"
+	// settingVPNProxy 是 VPN 出口代理：只作用于 LLM(模型)出站请求，填本机 VPN
+	// 客户端的混合端口即可（裸端口按 http://127.0.0.1:<port> 规整）。
+	settingVPNProxy  = "vpn_egress_proxy"
+	settingWorkers   = "workers"
+	settingLLMRecord = "llm_record"
 	// settingLLMRecordsRetentionDays 是 llm_records 的按天保留期:默认 30 天,
 	// 0 = 不清理。见 startLLMRecordsRetention 的每日清理。
 	settingLLMRecordsRetentionDays = "llm_records_retention_days"
 	// defaultLLMRecordsRetentionDays is the retention when the setting is unset.
 	defaultLLMRecordsRetentionDays = 30
+	// server_logs 的按天保留期:默认 14 天,0 = 不清理。见 startDataHousekeeping。
+	settingServerLogsRetentionDays = "server_logs_retention_days"
+	defaultServerLogsRetentionDays = 14
 	// LLM 轮询(故障转移)。默认关闭——开启后走「全局激活配置」的 agent 在当前配置
 	// 不可用(余额不足/key 失效/限流/服务异常)时自动切到下一个配置。
 	// settingLLMPoolBindFallback 仅在轮询开启时有意义:默认关闭,即 agent/任务显式
@@ -397,6 +411,41 @@ func (m *Manager) startLLMRecordsRetention() {
 	}()
 }
 
+// startDataHousekeeping prunes unbounded-growth tables once at startup and then
+// daily: server_logs by age (settings.server_logs_retention_days, default 14,
+// 0 disables) and side-question snapshots of terminal tasks (the largest TOAST
+// object in the DB, dead weight once the task is done/failed/timeout).
+func (m *Manager) startDataHousekeeping() {
+	clean := func() {
+		days := defaultServerLogsRetentionDays
+		if v, ok, err := m.pg.GetSetting(settingServerLogsRetentionDays); err == nil && ok && v != "" {
+			if n, perr := strconv.Atoi(v); perr == nil {
+				days = n
+			}
+		}
+		if days > 0 {
+			if n, err := m.pg.PruneServerLogsBefore(time.Now().Add(-time.Duration(days) * 24 * time.Hour)); err != nil {
+				log.Printf("[housekeeping] server_logs 清理失败: %v", err)
+			} else if n > 0 {
+				log.Printf("[housekeeping] server_logs 清理 %d 行（保留 %d 天）", n, days)
+			}
+		}
+		if n, err := m.pg.ClearTerminalSideQuestionSnapshots(); err != nil {
+			log.Printf("[housekeeping] 旁路问答快照清理失败: %v", err)
+		} else if n > 0 {
+			log.Printf("[housekeeping] 清理 %d 条终态任务的旁路问答快照", n)
+		}
+	}
+	clean()
+	go func() {
+		t := time.NewTicker(24 * time.Hour)
+		defer t.Stop()
+		for range t.C {
+			clean()
+		}
+	}()
+}
+
 // NewManager connects to PostgreSQL and, if proxyAddr is non-empty, starts the
 // traffic-recording proxy. PostgreSQL is required (it is the single data source).
 func NewManager(dir, proxyAddr string) (*Manager, error) {
@@ -432,6 +481,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		pg.Close()
 		return nil, fmt.Errorf("recover finding checks: %w", err)
 	}
+	if err := pg.RecoverCVEAssessments(); err != nil {
+		pg.Close()
+		return nil, fmt.Errorf("recover cve assessments: %w", err)
+	}
 	if err := pg.EnsureLLMRecordsTable(); err != nil {
 		log.Printf("[llmrec] create table: %v", err)
 	}
@@ -439,7 +492,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		log.Printf("[llmusage] create table: %v", err)
 	}
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg), egress: guard.NewEgressGuard()}
+	m.surface = newSurfaceIngest(m.assets)
+	m.er = NewEREngine()
 	m.startLLMRecordsRetention()
+	m.startDataHousekeeping()
 	m.startPortAudit() // F13 台账外监听端口审计(仅 Linux;只观测不处置)
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
@@ -466,6 +522,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			// 全局录制代理的每条记录都进入应急响应引擎（实时攻击事件流）。
+			tr.SetRecordHook(func(ev traffic.RecordEvent) { m.er.OnTraffic(ev) })
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA; 口令见 data/traffic/_auth, 不打日志)", proxyAddr, tr.ProxyAddrRedacted())
 				if err := tr.Start(); err != nil {
@@ -501,6 +559,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
 		m.globalProxy = strings.TrimSpace(v)
 	}
+	if v, ok, _ := pg.GetSetting(settingVPNProxy); ok {
+		m.vpnProxy = strings.TrimSpace(v)
+	}
 	if m.traffic != nil {
 		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
@@ -513,7 +574,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		if pmin, pmax, err := tunnel.ParsePortRange(config.TaskProxyPortRange()); err != nil {
 			log.Printf("[taskproxy] 端口池非法,按任务 MITM 关闭: %v", err)
 		} else {
-			m.taskProxy = newTaskProxyManager(dir, pgdb.NewTunnelStore(pg), m.GlobalProxy, pmin, pmax)
+			m.taskProxy = newTaskProxyManager(dir, pgdb.NewTunnelStore(pg), m.GlobalProxy, pmin, pmax, func(taskID int64, ev traffic.RecordEvent) {
+				m.surface.Record(taskID, ev)
+				m.er.OnTraffic(ev)
+			})
 		}
 	}
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
@@ -919,7 +983,22 @@ func (m *Manager) HostTools() []actool.CoreTool {
 	if m.traffic == nil || !m.TrafficEnabled() {
 		return nil
 	}
-	return m.traffic.Tools()
+	return m.traffic.ToolsFor(m.trafficForRun)
+}
+
+// trafficForRun resolves the store a traffic tool call should read: the run's own
+// per-task MITM instance when it exists (per-task MITM is the default), otherwise
+// the global recording store. Without this, traffic_search/get/blob are blind to
+// the very requests the task's worker just made.
+func (m *Manager) trafficForRun(ctx context.Context) *traffic.Traffic {
+	if m.taskProxy != nil {
+		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+			if tr := m.taskProxy.TrafficForTask(ri.TaskID); tr != nil {
+				return tr
+			}
+		}
+	}
+	return m.traffic
 }
 
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
@@ -1090,8 +1169,8 @@ func newTarpitConfig(pg *pgdb.DB, store *pgdb.ExplorationStore) guard.TarpitConf
 
 func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Interceptor, pg *pgdb.DB, eg *guard.EgressGuard) *Task {
 	g := guard.NewWithInterceptor(ic)
-	g.SetRoE(newRoEConfig(pg))          // RoE 范围强制(F5):worker 的 Bash/HTTP 目标与 task_scope 比对
-	g.SetEgress(eg)                     // 批 5 B2 出口审查:进程级共享指纹集合
+	g.SetRoE(newRoEConfig(pg))              // RoE 范围强制(F5):worker 的 Bash/HTTP 目标与 task_scope 比对
+	g.SetEgress(eg)                         // 批 5 B2 出口审查:进程级共享指纹集合
 	g.SetTarpit(newTarpitConfig(pg, store)) // 批 5 B3 tarpit 熔断(每任务计数,重启清零)
 	return &Task{
 		ID: strconv.FormatInt(pt.ID, 10), ExpID: pt.ExplorationID,

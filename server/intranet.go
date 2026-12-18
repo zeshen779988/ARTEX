@@ -287,8 +287,50 @@ func parseLsLa(out string) []dirEntry {
 	return entries
 }
 
+// parseWindowsDir 把 `dir /a` 输出解析为条目列表(纯函数,可测)。
+// 只认 `2026/12/12  23:11    <DIR>          名字` 与 `...            29 名字`
+// 两种行：必须从第 0 列开始且首字段是日期、次字段含冒号 —— 卷标题与页脚
+// 合计行("       4 个文件  5,649 字节")都是缩进的，据此排除。
+func parseWindowsDir(out string) []dirEntry {
+	entries := []dirEntry{}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || line[0] < '0' || line[0] > '9' {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 || !strings.Contains(fields[1], ":") {
+			continue
+		}
+		// 目录行：date time <DIR> name...
+		if fields[2] == "<DIR>" {
+			name := strings.Join(fields[3:], " ")
+			if name == "." || name == ".." || name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			entries = append(entries, dirEntry{Name: name, IsDir: true})
+			continue
+		}
+		// 文件行：date time size name...
+		size, err := strconv.ParseInt(strings.ReplaceAll(fields[2], ",", ""), 10, 64)
+		if err != nil {
+			continue
+		}
+		name := strings.Join(fields[3:], " ")
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		entries = append(entries, dirEntry{Name: name, Size: size})
+	}
+	return entries
+}
+
 // POST /api/sessions/{id}/list {path} → {entries:[{name,is_dir,size}]}。
-// 驱动无 ListDir 抽象,统一走 `ls -la` 经 Exec 解析(Windows 马会报驱动错误)。
+// 驱动无 ListDir 抽象,统一走 Exec:先 `ls -la`(linux),解析为空再回退
+// `dir /a`(windows cmd)。两条命令都在同一个会话上执行,不额外探测平台。
 func (s *Server) intranetListDir(w http.ResponseWriter, r *http.Request) {
 	if !s.intranetSessionsReady(w) {
 		return
@@ -317,11 +359,36 @@ func (s *Server) intranetListDir(w http.ResponseWriter, r *http.Request) {
 	}
 	stdout, _, err := sess.Exec(r.Context(), "ls -la "+shellQuote(a.Path), 15*time.Second)
 	s.sessStore.Touch(r.Context(), id)
-	if err != nil {
-		writeErr(w, 502, "列目录失败: "+err.Error())
-		return
+	entries := []dirEntry{}
+	if err == nil {
+		entries = parseLsLa(stdout)
 	}
-	writeJSON(w, 200, map[string]any{"entries": parseLsLa(stdout)})
+	if len(entries) == 0 {
+		// 非 POSIX 目标（Windows cmd 马）：ls 不存在或输出不可解析，改用 dir /a。
+		dout, _, derr := sess.Exec(r.Context(), `dir /a "`+a.Path+`"`, 15*time.Second)
+		s.sessStore.Touch(r.Context(), id)
+		if derr == nil {
+			entries = parseWindowsDir(dout)
+		}
+		if len(entries) == 0 {
+			if err != nil {
+				writeErr(w, 502, "列目录失败: "+err.Error())
+				return
+			}
+			if derr != nil {
+				writeErr(w, 502, "列目录失败: "+derr.Error())
+				return
+			}
+			// 两个通道都成功但都没有条目：目录确实为空，或该会话无法枚举（如 eval 马
+			// 所在账户对目标目录无读权限）。把原始回显摘要带回，避免假装成功。
+			writeJSON(w, 200, map[string]any{
+				"entries": entries,
+				"note":    "目录无条目：可能为空，或该会话账户无读权限。原始回显摘要: " + truncateOutput(stdout),
+			})
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"entries": entries})
 }
 
 // POST /api/sessions/{id}/read {path} → {content?|content_base64?, truncated}。

@@ -368,3 +368,53 @@ func TestExpiredWindowIsClosed(t *testing.T) {
 		t.Fatal("expired window should read as closed")
 	}
 }
+
+// A provider that emits output and then dies mid-stream cannot fail over, but the
+// failure must still feed the breaker — otherwise a profile that consistently
+// breaks mid-stream keeps being re-picked while llm_profile_health stays empty.
+func TestMidStreamFailureFeedsBreaker(t *testing.T) {
+	mid := &fakeProv{
+		name:   "mid",
+		events: [][]llm.StreamEvent{{{Type: llm.SETextDelta, Text: "x"}}},
+		errs:   []error{errors.New("anthropic: stream interrupted")},
+	}
+	reg := NewRegistry(nil, nil)
+	p := New([]*Member{{ID: 7, Name: "mid", Model: "m", Rank: RankActive, Prov: mid}}, reg)
+	for i := 1; i <= softTripAfter; i++ {
+		var gotErr error
+		for _, err := range p.Stream(context.Background(), llm.CompletionRequest{}) {
+			if err != nil {
+				gotErr = err
+			}
+		}
+		if gotErr == nil {
+			t.Fatalf("call %d: mid-stream error must surface to the caller", i)
+		}
+		if want := i >= softTripAfter; reg.IsOpen(7) != want {
+			t.Fatalf("call %d: breaker open=%v, want %v", i, reg.IsOpen(7), want)
+		}
+	}
+}
+
+// A caller-side cancellation must not count as a provider failure.
+func TestMidStreamCancelDoesNotTripBreaker(t *testing.T) {
+	mid := &fakeProv{
+		name:   "mid",
+		events: [][]llm.StreamEvent{{{Type: llm.SETextDelta, Text: "x"}}},
+		errs:   []error{context.Canceled},
+	}
+	reg := NewRegistry(nil, nil)
+	p := New([]*Member{{ID: 9, Name: "mid", Model: "m", Rank: RankActive, Prov: mid}}, reg)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < softTripAfter+2; i++ {
+		for range p.Stream(ctx, llm.CompletionRequest{}) {
+		}
+	}
+	if reg.IsOpen(9) {
+		t.Fatal("cancellation must not open the breaker")
+	}
+	if st, ok := reg.Snapshot()[9]; ok && st.Fails > 0 {
+		t.Fatalf("cancellation must not count as failure: %+v", st)
+	}
+}

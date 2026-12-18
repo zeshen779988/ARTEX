@@ -590,11 +590,16 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// list_findings 保留：报漏洞前先查本任务已确认漏洞，避免重复上报同一漏洞。
 		t.listFindings(),
 		t.addFinding(), t.recordFact(),
+		// record_attempt：payload/技术级负记忆，跨意图保留（cold compaction 之后仍可查）。
+		t.recordAttempt(),
 		// confirm_fact：worker 用成熟工具复核了自己被降级的阴性结论后，升级为 confirmed。
 		t.confirmFact(),
 		// asset management (handlers guard nil store internally)。
 		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
 		t.insertAssets(), t.listAssets(),
+		// http_request / diff_probe：精确请求与良性/恶意对照，走录制代理，
+		// 目标先过政府禁区与 task_scope 校验。
+		t.httpRequest(), t.diffProbe(),
 		// 以下工具【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / node_detail / list_companies /
 		// 跨 work 检索 search_all_worker_traces / list_worker_traces / get_worker_trace。

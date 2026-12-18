@@ -1354,3 +1354,155 @@ CREATE INDEX IF NOT EXISTS idx_tunnels_state ON tunnels(state);
 -- honeypot_evidence: 命中签名证据,JSON 数组文本(如 ["cowrie_default_ssh_banner(Cowrie, 0.99)"]),合并去重。
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS honeypot_score REAL NOT NULL DEFAULT 0;
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS honeypot_evidence TEXT NOT NULL DEFAULT '';
+
+-- =====================================================================
+-- N. 公开 CVE 漏洞镜像库（agent 打站时按指纹/版本匹配公开漏洞）
+-- =====================================================================
+-- 数据源：NVD 2.0 API，由 server/cve.go 拉取后落库。命中仅是「假设」，
+-- 是否成立由 worker 实际触发验证；这里只保存公开信息，不含任何利用代码。
+CREATE TABLE IF NOT EXISTS cve_entries (
+    cve_id        TEXT PRIMARY KEY,
+    description   TEXT NOT NULL DEFAULT '',
+    published     TIMESTAMPTZ,
+    last_modified TIMESTAMPTZ,
+    cvss_score    REAL NOT NULL DEFAULT 0,
+    severity      TEXT NOT NULL DEFAULT '',
+    cpe           JSONB NOT NULL DEFAULT '[]',
+    refs          JSONB NOT NULL DEFAULT '[]',
+    source        TEXT NOT NULL DEFAULT 'nvd',
+    raw           JSONB NOT NULL DEFAULT '{}',
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cve_score  ON cve_entries(cvss_score DESC);
+CREATE INDEX IF NOT EXISTS idx_cve_sev    ON cve_entries(lower(severity));
+CREATE INDEX IF NOT EXISTS idx_cve_mod    ON cve_entries(last_modified DESC NULLS LAST);
+CREATE INDEX IF NOT EXISTS idx_cve_cpe    ON cve_entries USING GIN(cpe);
+
+-- CVE 场景研判：用户挑一条公开 CVE + 给出目标站点与诉求，内置 cve_analyst agent
+-- 核实该漏洞是否真的适配当前场景。结论只落在这张表（不改任何 finding 状态），
+-- 页面顶部的历史记录读的也是它。与 finding_checks 同构：
+--   verdict 三选一：fitting 适配 / not_fitting 不适配 / inconclusive 无法判断。
+CREATE TABLE IF NOT EXISTS cve_assessments (
+    id BIGSERIAL PRIMARY KEY,
+    cve_id TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    request TEXT NOT NULL DEFAULT '',
+    conversation_id BIGINT UNIQUE REFERENCES conversations(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed','stopped')),
+    verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','fitting','not_fitting','inconclusive')),
+    -- 创建时冻结的 CVE 原文 + 目标 + 诉求快照，agent 经工具读取。
+    snapshot JSONB NOT NULL DEFAULT '{}',
+    summary TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_cve_assess_history ON cve_assessments(cve_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cve_assess_recent  ON cve_assessments(id DESC);
+-- 同一 CVE + 同一目标同时只允许一个活跃研判。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cve_assess_active ON cve_assessments(upper(cve_id), target)
+    WHERE status IN ('pending','running');
+
+-- 删除会话保留研判记录，同时解除尚未结束的占用。
+CREATE OR REPLACE FUNCTION stop_deleted_conversation_cve_assess() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE cve_assessments SET status='stopped', error='研判会话已删除', finished_at=now()
+    WHERE conversation_id=OLD.id AND status IN ('pending','running');
+    RETURN OLD;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_conversation_cve_assess_delete ON conversations;
+CREATE TRIGGER trg_conversation_cve_assess_delete BEFORE DELETE ON conversations
+    FOR EACH ROW EXECUTE PROCEDURE stop_deleted_conversation_cve_assess();
+
+-- =====================================================================
+-- O. 逆向管理：二进制上传 + 专属逆向 AI 会话（reverse_sessions）
+-- =====================================================================
+-- 用户把 exe / dll / elf / apk 等二进制（或十六进制文本导入的二进制）上传后，
+-- 页面先渲染十六进制，再交给内置 reverse_analyst agent 在独立会话里做逆向分析。
+-- 文件本体落在 <dataDir>/reverse/<token>/ 下，本表只记录元数据与文件路径。
+CREATE TABLE IF NOT EXISTS reverse_sessions (
+    id BIGSERIAL PRIMARY KEY,
+    file_name TEXT NOT NULL,
+    file_size BIGINT NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    file_type TEXT NOT NULL DEFAULT '',
+    -- 服务器本地绝对路径，含 --json:"-" 不下发前端。
+    file_path TEXT NOT NULL,
+    conversation_id BIGINT UNIQUE REFERENCES conversations(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_reverse_sessions_recent ON reverse_sessions(id DESC);
+
+-- =====================================================================
+-- P. 逆向 Agent 小队（reverse CLI squad，见 server/reveng_squad.go）
+-- =====================================================================
+-- 外部 CLI Agent（Claude Code / Codex / Cursor / WorkBuddy）以本机子进程方式被调用：
+-- reveng_cli_agents 存每个 Agent 的调用模板、探测命令、匹配规则与最近测试结果；
+-- reveng_squad_messages 是小队群聊流（用户消息 + 每个 Agent 的回复/执行状态）。
+CREATE TABLE IF NOT EXISTS reveng_cli_agents (
+    id BIGSERIAL PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    -- 调用模板：argv 风格的命令行，含 {prompt} 占位符（执行时替换为用户消息）。
+    invoke_command TEXT NOT NULL DEFAULT '',
+    -- 连通性探测命令（如 --version），同样的执行器原样跑一遍。
+    check_command TEXT NOT NULL DEFAULT '',
+    -- 匹配验证：用调用模板发探针提示词，输出命中 match_pattern（不区分大小写正则）才算匹配。
+    probe_prompt TEXT NOT NULL DEFAULT '',
+    match_pattern TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT true,
+    is_primary BOOLEAN NOT NULL DEFAULT false,
+    last_check_at TIMESTAMPTZ,
+    last_check_ok BOOLEAN NOT NULL DEFAULT false,
+    last_check_output TEXT NOT NULL DEFAULT '',
+    last_match_at TIMESTAMPTZ,
+    last_match_ok BOOLEAN NOT NULL DEFAULT false,
+    last_match_output TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS reveng_squad_messages (
+    id BIGSERIAL PRIMARY KEY,
+    role TEXT NOT NULL CHECK (role IN ('user','agent','system')),
+    agent_key TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '' CHECK (status IN ('','pending','running','done','error')),
+    output TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    session_id BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- updated_at 供页面按「新 id 或最近更新」增量轮询(执行状态/输出原地更新)。
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_reveng_squad_msgs_recent ON reveng_squad_messages(id DESC);
+-- 接力式群聊的阶段标记:'' 普通消息 / 'plan' 主脑计划 / 'work' 成员执行 / 'decision' 最终决策。
+ALTER TABLE reveng_squad_messages ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT '';
+
+-- =====================================================================
+-- attempts: payload/技术级尝试台账
+-- ---------------------------------------------------------------------
+-- 记录「谁在哪个资产上试了什么技术、结果如何、依据什么信号」。这是 worker
+-- 跨意图不重复踩坑的负记忆，也是 stuck 语义空转与覆盖率矩阵的数据源。
+-- outcome: worked | dead | gradient | unknown
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS attempts (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL DEFAULT 0,
+    asset_id      BIGINT,
+    intent_id     BIGINT,
+    worker        TEXT NOT NULL DEFAULT '',
+    technique     TEXT NOT NULL,
+    payload_class TEXT NOT NULL DEFAULT '',
+    outcome       TEXT NOT NULL DEFAULT 'unknown',
+    signal        TEXT NOT NULL DEFAULT '',
+    target        TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_attempts_task_time  ON attempts(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attempts_asset_time ON attempts(asset_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attempts_intent     ON attempts(intent_id);

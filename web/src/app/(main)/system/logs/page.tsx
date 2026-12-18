@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { Input } from "@/components/ui/input";
+
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { sseUrl } from "@/lib/api";
 import { MOCK } from "@/lib/mock/enabled";
 import type { LogLine } from "@/lib/types";
@@ -54,15 +56,17 @@ const MOCK_LOGS: LogLine[] = [
   },
 ];
 
+// 级别色归语义（UI 刷新终稿 §4）：error→destructive、warn→warning；
+// info 正文保持中性前景色降噪，仅圆点用 info 蓝标识级别。
 const levelTone: Record<LogLine["level"], string> = {
   info: "text-foreground/80",
-  warn: "text-amber-600 dark:text-amber-400",
-  error: "text-red-600 dark:text-red-400",
+  warn: "text-warning",
+  error: "text-destructive",
 };
 const levelDot: Record<LogLine["level"], string> = {
-  info: "bg-muted-foreground/40",
-  warn: "bg-amber-500",
-  error: "bg-red-500",
+  info: "bg-info",
+  warn: "bg-warning",
+  error: "bg-destructive",
 };
 
 function fmtTime(ts: string) {
@@ -202,10 +206,7 @@ export default function LogsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-3">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">系统日志</h1>
-        <p className="text-muted-foreground text-sm">后端实时日志流(planner / worker / 数据库 / 流量 …)</p>
-      </div>
+      <PageHeader title="系统日志" description="后端实时日志流(planner / worker / 数据库 / 流量 …)" />
       <div className="flex flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Input
@@ -238,9 +239,9 @@ export default function LogsPage() {
           <Button size="sm" variant="outline" className="h-8" onClick={() => setLines([])}>
             清空
           </Button>
-          <span className="ml-auto text-xs text-muted-foreground">
-            {counts.total} 行 · <span className="text-amber-600 dark:text-amber-400">{counts.warn} 警告</span> ·{" "}
-            <span className="text-red-600 dark:text-red-400">{counts.error} 错误</span>
+          <span className="ml-auto text-muted-foreground text-xs tabular-nums">
+            {counts.total} 行 · <span className="text-warning">{counts.warn} 警告</span> ·{" "}
+            <span className="text-destructive">{counts.error} 错误</span>
           </span>
         </div>
 
@@ -275,7 +276,7 @@ export default function LogsPage() {
                   <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
                   <span className="shrink-0 tabular-nums text-muted-foreground">{fmtTime(l.ts)}</span>
                   {l.tag && (
-                    <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/70">{l.tag}</span>
+                    <span className="shrink-0 rounded bg-muted px-1 text-[11px] text-muted-foreground">{l.tag}</span>
                   )}
                   <span className={cn("min-w-0 whitespace-pre-wrap break-words", levelTone[l.level])}>{body}</span>
                 </div>

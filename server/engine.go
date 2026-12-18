@@ -75,13 +75,38 @@ const (
 	workControlWaitTimeout = 30 * time.Second
 )
 
+// llmAuthHoldWindow is how long a 401/403 from the LLM endpoint freezes worker
+// claims. Long enough to stop the frontier from being burned one intent at a
+// time, short enough to self-heal: every expiry re-probes with exactly one intent.
+const llmAuthHoldWindow = 5 * time.Minute
+
 var errWorkControlConflict = errors.New("work control conflict")
 
 // retryableWorkerModelError excludes errors already handled by the task router.
 // In particular, a quota error after partial streaming advances the task cursor
 // for the next LLM call but must not replay this whole intent on the backup.
 func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
-	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err)
+	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err) && !isLLMAuthError(err)
+}
+
+// isLLMAuthError reports whether err is a credential/authorization rejection from
+// the LLM endpoint (401/403/invalid key). Replaying an intent against a dead key
+// can never succeed — the fix is always on the configuration side — so these must
+// not go through the generic model_error replay path.
+func isLLMAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, frag := range []string{
+		"status 401", "status 403", "invalid x-api-key", "invalid api key",
+		"authentication_error", "authentication failed", "unauthorized",
+	} {
+		if strings.Contains(msg, frag) {
+			return true
+		}
+	}
+	return false
 }
 
 // Engine drives the event-driven exploration loop with real LLM agents
@@ -140,6 +165,14 @@ type Engine struct {
 	// P0 意图领取超时上报(红日 3 R2:决胜意图 #207 从未被领取)的冷却台账:
 	// taskID -> *sync.Map(intentID -> bool),同一意图只上报一次。见 intent_watchdog.go。
 	p0Reported sync.Map
+
+	// LLM 鉴权冻结:401/403 是配置错误而非瞬时抖动，逐个意图重放只会把 frontier
+	// 烧空(实测一个坏 key 几分钟内 blocked 600+ 条意图)。首次鉴权失败时把该意图
+	// 挂起(llm_auth_failed)并冻结全部 worker 领取 llmAuthHoldWindow;窗口到期后
+	// 每个任务按代次重开一次被挂起的意图做半开探测，仍失败则再冻结一轮。
+	llmAuthUntil atomic.Int64 // unixnano; 0 或已过期 = 允许领取
+	llmAuthGen   atomic.Int64 // 每次冻结/解除 +1;worker 按任务每代只重开一次
+	authReopen   sync.Map     // taskID -> int64,该任务已按哪一代重开过
 
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
 	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
@@ -997,6 +1030,13 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			}
 			continue // 任务超时收尾中:不再领新意图(在跑的自行收尾,协调器等其 drain)
 		}
+		if e.llmAuthHeld() {
+			if sleepCtx(ctx, 10*time.Second) {
+				return
+			}
+			continue // LLM 鉴权冻结中:领取只会再烧一条意图,等窗口到期
+		}
+		e.reopenAuthBlocked(t)
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
@@ -1209,6 +1249,18 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if err != nil {
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
 	}
+	// LLM 鉴权被拒不是「这条意图没做成」而是配置问题：不重试、不烧队列——挂起
+	// 意图并冻结全局领取，窗口到期/配置更新后由 reopenAuthBlocked 半开探测。
+	if reason == harness.ReasonModelError && isLLMAuthError(err) {
+		e.tripLLMAuthHold(err)
+		if stateErr := t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMAuth); stateErr != nil {
+			log.Printf("[worker %s] task %s 意图 #%d 鉴权挂起落库失败: %v", name, t.ID, intent.ID, stateErr)
+		} else {
+			log.Printf("[worker %s] task %s 意图 #%d 因 LLM 鉴权失败挂起(llm_auth_failed)，配置修复后自动重开", name, t.ID, intent.ID)
+		}
+		e.touch(t.ID)
+		return true
+	}
 	// terminal分流：撞步数上限 ≠ 完成。max_turns→exhausted（规划者据此知道这个方向
 	// 试过但没真正做完、需换角度，而非当成已覆盖永久跳过）；出错→blocked；正常→done。
 	state := "done"
@@ -1311,6 +1363,52 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	case <-time.After(d):
 		return false
 	}
+}
+
+// llmAuthHeld reports whether worker claims are frozen after an LLM auth failure.
+func (e *Engine) llmAuthHeld() bool {
+	until := e.llmAuthUntil.Load()
+	return until != 0 && time.Now().UnixNano() < until
+}
+
+// tripLLMAuthHold freezes worker claims for llmAuthHoldWindow. Called from the
+// intent settle path on a 401/403: without it every worker keeps claiming and the
+// frontier drains into blocked at full speed. Safe to call concurrently — workers
+// that trip within the same window just re-arm it.
+func (e *Engine) tripLLMAuthHold(err error) {
+	e.llmAuthUntil.Store(time.Now().Add(llmAuthHoldWindow).UnixNano())
+	gen := e.llmAuthGen.Add(1)
+	log.Printf("[engine] LLM 端点鉴权失败：冻结全部 worker 领取意图 %v（探测代次 %d）。期间意图保留在队列，到期自动半开探测；请检查 LLM 配置(key/base_url)：%v",
+		llmAuthHoldWindow, gen, preview(err.Error(), 200))
+}
+
+// ClearLLMAuthHold lifts an active auth hold immediately — call it after LLM
+// configuration changes, since the fix may already be in place. Bumping the
+// generation makes idle workers reopen the parked intents on their next loop.
+func (e *Engine) ClearLLMAuthHold() {
+	if e.llmAuthUntil.Swap(0) != 0 {
+		e.llmAuthGen.Add(1)
+		log.Printf("[engine] LLM 配置已更新，提前解除鉴权冻结，挂起意图将重新探测")
+	}
+}
+
+// reopenAuthBlocked reopens this task's llm_auth_failed intents once per auth
+// generation, so a recovered endpoint (or a fixed key) doesn't leave them parked.
+func (e *Engine) reopenAuthBlocked(t *Task) {
+	gen := e.llmAuthGen.Load()
+	if gen == 0 {
+		return
+	}
+	if v, ok := e.authReopen.Load(t.ID); ok && v.(int64) >= gen {
+		return
+	}
+	if n, err := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedLLMAuth); err != nil {
+		log.Printf("[worker] task %s 重开鉴权挂起意图失败: %v", t.ID, err)
+	} else if n > 0 {
+		log.Printf("[worker] task %s LLM 鉴权恢复探测：重开 %d 条 llm_auth_failed 意图", t.ID, n)
+		t.Notify()
+	}
+	e.authReopen.Store(t.ID, gen)
 }
 
 func (e *Engine) claimNext(t *Task, name string) *db.Node {

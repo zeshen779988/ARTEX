@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -11,6 +12,21 @@ import (
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// mcpWarned dedups connection-failure log lines by (server, error). Agent assembly
+// dials every visible MCP server, and assembly reruns per worker round — an enabled
+// but misconfigured server (missing URL, bad command) would otherwise flood the log
+// at assembly rate while the intent loop churns.
+var mcpWarned sync.Map // "name|err" -> struct{}
+
+// logMCPFailureOnce logs a connection failure once per (server, error) pair; the
+// server is still retried on every assembly, so fixing its config takes effect
+// without a restart.
+func logMCPFailureOnce(name string, err error) {
+	if _, loaded := mcpWarned.LoadOrStore(name+"|"+err.Error(), struct{}{}); !loaded {
+		log.Printf("[mcp] %s 连接失败: %v（同一错误仅提示一次，修正配置后自动重连）", name, err)
+	}
+}
 
 // mcpClient is the shared surface of a connected MCP server (stdio, Streamable HTTP,
 // or legacy SSE),

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { StatCard } from "@/components/stat-card";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -78,30 +79,6 @@ const SCOPE_SOURCE_LABELS: Record<TaskScopeRow["source"], string> = {
   agent: "Agent",
   manual: "手动",
 };
-
-function StatCard({
-  label,
-  value,
-  sub,
-  icon: Icon,
-}: {
-  label: string;
-  value: React.ReactNode;
-  sub?: string;
-  icon: React.ElementType;
-}) {
-  return (
-    <Card className="gap-1.5">
-      <CardHeader className="pb-0">
-        <CardDescription className="flex items-center gap-1.5">
-          <Icon className="size-3.5" /> {label}
-        </CardDescription>
-        <CardTitle className="text-2xl tabular-nums">{value}</CardTitle>
-      </CardHeader>
-      {sub && <CardContent className="text-xs text-muted-foreground">{sub}</CardContent>}
-    </Card>
-  );
-}
 
 export function OverviewTab({ taskId }: { taskId: string }) {
   const [task, setTask] = React.useState<Task | null>(null);
@@ -474,7 +451,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* 原始任务描述与目标(创建时填写的),置顶便于随时回看。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex items-center gap-2">
             <TargetIcon className="size-4 text-primary" /> 任务描述与目标
           </CardTitle>
         </CardHeader>
@@ -493,7 +470,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           删除仅通知规划者（不复活）。目标 = 最终可交付/可核验的结果，不是攻击步骤或侦察动作。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex items-center gap-2">
             <ListChecksIcon className="size-4 text-primary" /> 目标管理
             <span className="text-muted-foreground text-xs font-normal">
               （最终可核验的目标，共 {goals.length} 条；新增/修改会通知规划者并复活任务）
@@ -526,7 +503,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <Button size="sm" variant="outline" disabled={goalBusy || !goalText.trim()} onClick={() => void addGoal()}>
               <PlusIcon className="size-3.5" /> 添加
             </Button>
-            {goalErr && <span className="text-xs text-red-500">{goalErr}</span>}
+            {goalErr && <span className="text-destructive text-xs">{goalErr}</span>}
           </div>
           {/* 目标列表 */}
           {goals.length > 0 ? (
@@ -563,7 +540,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       disabled={goalBusy || !editText.trim()}
                       onClick={() => void saveEditGoal(g)}
                     >
-                      <CheckIcon className="size-3.5 text-emerald-500" />
+                      <CheckIcon className="size-3.5 text-success" />
                     </Button>
                     <Button
                       size="sm"
@@ -600,7 +577,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       disabled={goalBusy}
                       onClick={() => void removeGoal(g)}
                     >
-                      <Trash2Icon className="size-3.5 text-red-500" />
+                      <Trash2Icon className="size-3.5 text-destructive" />
                     </Button>
                   </div>
                 ),
@@ -616,8 +593,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           下一轮规划自然读到。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <ShieldAlertIcon className="size-4 text-amber-500" /> 操作约束
+          <CardTitle className="flex items-center gap-2">
+            <ShieldAlertIcon className="size-4 text-warning" /> 操作约束
             <span className="text-muted-foreground text-xs font-normal">
               （框定 planner/worker 的探索边界，共 {constraints.length} 条；改动下一轮规划生效）
             </span>
@@ -652,7 +629,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             >
               <PlusIcon className="size-3.5" /> 添加
             </Button>
-            {conErr && <span className="text-xs text-red-500">{conErr}</span>}
+            {conErr && <span className="text-destructive text-xs">{conErr}</span>}
           </div>
           {/* 约束列表 */}
           {constraints.length > 0 ? (
@@ -686,7 +663,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       disabled={conBusy || !editConText.trim()}
                       onClick={() => void saveEditConstraint(c)}
                     >
-                      <CheckIcon className="size-3.5 text-emerald-500" />
+                      <CheckIcon className="size-3.5 text-success" />
                     </Button>
                     <Button
                       size="sm"
@@ -703,8 +680,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <span
                       className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
                         c.kind === "allow"
-                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                          : "bg-red-500/15 text-red-600 dark:text-red-400"
+                          ? "bg-success/10 text-success dark:bg-success/5"
+                          : "bg-destructive/10 text-destructive dark:bg-destructive/5"
                       }`}
                     >
                       {c.kind === "allow" ? "允许" : "禁止"}
@@ -726,7 +703,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       disabled={conBusy}
                       onClick={() => void removeConstraint(c)}
                     >
-                      <Trash2Icon className="size-3.5 text-red-500" />
+                      <Trash2Icon className="size-3.5 text-destructive" />
                     </Button>
                   </div>
                 ),
@@ -742,8 +719,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {coverage && coverage.enabled && coverage.scope_rows > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <TargetIcon className="size-4 text-emerald-500" /> 资产测试覆盖度
+            <CardTitle className="flex items-center gap-2">
+              <TargetIcon className="size-4 text-success" /> 资产测试覆盖度
               <span className="text-muted-foreground text-xs font-normal">（粗估，仅供参考）</span>
             </CardTitle>
           </CardHeader>
@@ -775,8 +752,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* LLM Token 用量：按模型分组，数据来自 llm_records（需开启 LLM 录制）。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <CoinsIcon className="size-4 text-amber-500" /> LLM Token 用量
+          <CardTitle className="flex items-center gap-2">
+            <CoinsIcon className="size-4 text-muted-foreground" /> LLM Token 用量
             <span className="text-muted-foreground text-xs font-normal">
               （按模型统计{tokenTotals.calls > 0 ? `，共 ${tokenTotals.calls} 次调用` : ""}）
             </span>
@@ -801,7 +778,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 </span>
                 <span className="tabular-nums">
                   <span className="text-muted-foreground">缓存命中率 </span>
-                  <span className="font-semibold text-emerald-500">
+                  <span className="font-semibold text-success">
                     {cacheHitRate(tokenTotals.cacheRead, tokenTotals.input)}
                   </span>
                 </span>
@@ -829,7 +806,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.input_tokens)}</td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.output_tokens)}</td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.cache_read_tokens)}</td>
-                        <td className="py-1.5 text-right tabular-nums text-emerald-500">
+                        <td className="py-1.5 text-right text-success tabular-nums">
                           {cacheHitRate(m.cache_read_tokens, m.input_tokens)}
                         </td>
                       </tr>
@@ -848,8 +825,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {pendingScope.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <NetworkIcon className="size-4 text-amber-500" /> 待授权网段
+            <CardTitle className="flex items-center gap-2">
+              <NetworkIcon className="size-4 text-warning" /> 待授权网段
               <span className="text-muted-foreground text-xs font-normal">
                 （边界外探测到的网段，批准后放行，共 {pendingScope.length} 条）
               </span>
@@ -894,8 +871,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* 测试范围：覆盖度分母 + 授权边界，可手动增删。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <ShieldCheckIcon className="size-4 text-emerald-500" /> 测试范围
+          <CardTitle className="flex items-center gap-2">
+            <ShieldCheckIcon className="size-4 text-success" /> 测试范围
             <span className="text-muted-foreground text-xs font-normal">
               （覆盖度分母 + 授权边界，共 {scope.length} 条）
             </span>
@@ -945,7 +922,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             >
               <PlusIcon className="size-3.5" /> 添加
             </Button>
-            {scopeErr && <span className="text-xs text-red-500">{scopeErr}</span>}
+            {scopeErr && <span className="text-destructive text-xs">{scopeErr}</span>}
           </div>
           {/* 范围列表 */}
           {scope.length > 0 ? (
@@ -964,7 +941,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       className="h-6 shrink-0 px-1.5"
                       onClick={() => void removeScope(row)}
                     >
-                      <Trash2Icon className="size-3.5 text-red-500" />
+                      <Trash2Icon className="size-3.5 text-destructive" />
                     </Button>
                   ) : (
                     <span className="text-muted-foreground shrink-0 text-xs">继承</span>
@@ -980,8 +957,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Heartbeat */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <ActivityIcon className="size-4 text-blue-500" /> 心跳
+          <CardTitle className="flex items-center gap-2">
+            <ActivityIcon className="size-4 text-info" /> 心跳
           </CardTitle>
         </CardHeader>
         <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -1045,25 +1022,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-sm">
-              <AlertTriangleIcon className="size-4 text-amber-500" /> 需要关注
+              <AlertTriangleIcon className="size-4 text-warning" /> 需要关注
             </CardTitle>
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-3 text-sm">
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{taskFindings.length}</div>
-              <div className="text-xs text-muted-foreground">确认漏洞</div>
+              <div className="font-semibold text-2xl text-destructive tabular-nums">{taskFindings.length}</div>
+              <div className="text-muted-foreground text-xs">确认漏洞</div>
             </div>
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-blue-600">{running.length}</div>
-              <div className="text-xs text-muted-foreground">执行中</div>
+              <div className="font-semibold text-2xl text-info tabular-nums">{running.length}</div>
+              <div className="text-muted-foreground text-xs">执行中</div>
             </div>
             <div>
-              <div className="text-2xl font-semibold tabular-nums">{open.length}</div>
-              <div className="text-xs text-muted-foreground">frontier 待领</div>
+              <div className="font-semibold text-2xl tabular-nums">{open.length}</div>
+              <div className="text-muted-foreground text-xs">frontier 待领</div>
             </div>
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{blocked.length}</div>
-              <div className="text-xs text-muted-foreground">被拦意图</div>
+              <div className="font-semibold text-2xl text-destructive tabular-nums">{blocked.length}</div>
+              <div className="text-muted-foreground text-xs">被拦意图</div>
             </div>
           </CardContent>
         </Card>
@@ -1071,7 +1048,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-sm">
-              <BugIcon className="size-4 text-red-500" /> 最近发现
+              <BugIcon className="size-4 text-destructive" /> 最近发现
             </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
@@ -1089,10 +1066,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Blocked intents — 出错/被拦(如 LLM 网络问题)的意图，可一键重跑：置回 open，
           worker 会重新认领、从头再跑（已写回图谱的数据保留）；任务若已终态/暂停会自动复活。 */}
       {blocked.length > 0 && (
-        <Card className="border-red-500/30">
+        <Card className="border-destructive/30">
           <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
             <CardTitle className="flex items-center gap-2 text-sm">
-              <AlertTriangleIcon className="size-4 text-red-500" /> 被拦/出错意图
+              <AlertTriangleIcon className="size-4 text-destructive" /> 被拦/出错意图
               <span className="text-xs font-normal text-muted-foreground">（共 {blocked.length} 条，可重跑）</span>
             </CardTitle>
             <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>

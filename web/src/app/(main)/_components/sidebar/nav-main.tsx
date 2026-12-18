@@ -1,13 +1,12 @@
 "use client";
 
 import * as React from "react";
+
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { ChevronRight, MailIcon, PlusCircleIcon } from "lucide-react";
-import { api } from "@/lib/api";
+import { ChevronRight } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   DropdownMenu,
@@ -29,14 +28,48 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
   NavBadge,
   NavGroup,
+  NavGroupAccent,
   NavMainItem,
   NavMainLinkItem,
   NavMainParentItem,
 } from "@/navigation/sidebar/sidebar-items";
+
+// 分组配色收敛为两处字面量：分组标题左侧竖条 + 折叠态字母章（data-accent-fallback）染色。
+// 菜单文字保持中性，active 态统一青色（--sidebar-primary），不再整组染色。
+// 五组各一色：功能=红，公司资产=黄，系统=绿，Agent 配置=紫，逆向管理=蓝。
+// 注意：类名必须是完整字面量（Tailwind 按源码文本扫描生成，模板拼接的类不会产出）。
+const GROUP_ACCENT_CLASS: Record<NavGroupAccent, string> = {
+  red: cn(
+    "[&_[data-sidebar=group-label]]:before:bg-red-500/70 dark:[&_[data-sidebar=group-label]]:before:bg-red-400/70",
+    "[&_[data-accent-fallback]]:text-red-500 dark:[&_[data-accent-fallback]]:text-red-400",
+  ),
+  green: cn(
+    "[&_[data-sidebar=group-label]]:before:bg-green-500/70 dark:[&_[data-sidebar=group-label]]:before:bg-green-400/70",
+    "[&_[data-accent-fallback]]:text-green-500 dark:[&_[data-accent-fallback]]:text-green-400",
+  ),
+  purple: cn(
+    "[&_[data-sidebar=group-label]]:before:bg-purple-500/70 dark:[&_[data-sidebar=group-label]]:before:bg-purple-400/70",
+    "[&_[data-accent-fallback]]:text-purple-500 dark:[&_[data-accent-fallback]]:text-purple-400",
+  ),
+  blue: cn(
+    "[&_[data-sidebar=group-label]]:before:bg-blue-500/70 dark:[&_[data-sidebar=group-label]]:before:bg-blue-400/70",
+    "[&_[data-accent-fallback]]:text-blue-500 dark:[&_[data-accent-fallback]]:text-blue-400",
+  ),
+  yellow: cn(
+    "[&_[data-sidebar=group-label]]:before:bg-yellow-500/70 dark:[&_[data-sidebar=group-label]]:before:bg-yellow-400/70",
+    "[&_[data-accent-fallback]]:text-yellow-500 dark:[&_[data-accent-fallback]]:text-yellow-400",
+  ),
+};
+
+// 菜单按钮四个调用点（NavLinkItem/NavDropdownItem/NavCollapsibleItem/Sub）统一的
+// 中性文字 + hover 半染 + active 满档染色与左侧 2px 青条（形态+颜色双编码）。
+const NAV_BUTTON_CLASS =
+  "relative h-9 rounded-lg px-2.5 text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-accent-foreground data-[active=true]:shadow-[inset_2px_0_0_0_var(--sidebar-primary)] [&>svg]:size-4 [&>svg]:opacity-80 data-[active=true]:[&>svg]:opacity-100";
 
 interface NavMainProps {
   readonly items: readonly NavGroup[];
@@ -74,7 +107,10 @@ interface NavCollapsibleItemProps {
 
 function CollapsedIconFallback({ title }: { title: string }) {
   return (
-    <span className="flex size-4 shrink-0 items-center justify-center rounded-xs font-medium text-[10px] outline">
+    <span
+      data-accent-fallback
+      className="flex size-4 shrink-0 items-center justify-center rounded-xs font-medium text-[10px] outline"
+    >
       {title.slice(0, 1)}
     </span>
   );
@@ -114,14 +150,14 @@ export function NavMain({ items }: NavMainProps) {
   return (
     <>
       {items.map((group) => (
-        <SidebarGroup key={group.id}>
+        <SidebarGroup key={group.id} className={cn("px-0 py-1.5", group.accent ? GROUP_ACCENT_CLASS[group.accent] : undefined)}>
           {group.label && (
-            <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none">
+            <SidebarGroupLabel className="px-2 text-[11px] font-semibold text-muted-foreground tracking-wide uppercase before:mr-1.5 before:inline-block before:h-2.5 before:w-0.5 before:rounded-full before:content-[''] group-data-[collapsible=icon]:pointer-events-none">
               {group.label}
             </SidebarGroupLabel>
           )}
           <SidebarGroupContent>
-            <SidebarMenu>
+            <SidebarMenu className="gap-0.5">
               {group.items.map((item) => (
                 <NavItem
                   key={item.id}
@@ -161,7 +197,7 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
   );
 }
 
-// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
+// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a warning
 // count badge when there are unresolved approval requests.
 function InterceptPendingBadge() {
   const [count, setCount] = React.useState(0);
@@ -171,15 +207,20 @@ function InterceptPendingBadge() {
       try {
         const list = await api.interceptPending();
         if (live) setCount(list.length);
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     }
-    poll();
+    void poll();
     const t = setInterval(poll, 5000);
-    return () => { live = false; clearInterval(t); };
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, []);
   if (count === 0) return null;
   return (
-    <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white shadow-sm ring-1 ring-amber-400/40">
+    <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full border border-warning/40 bg-warning/25 px-1 font-semibold text-[10px] text-warning-foreground leading-none dark:border-warning dark:bg-warning dark:text-warning-foreground">
       {count > 99 ? "99+" : count}
     </SidebarMenuBadge>
   );
@@ -188,7 +229,13 @@ function InterceptPendingBadge() {
 function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton asChild aria-disabled={item.disabled} tooltip={item.title} isActive={isActive}>
+      <SidebarMenuButton
+        asChild
+        aria-disabled={item.disabled}
+        tooltip={item.title}
+        isActive={isActive}
+        className={NAV_BUTTON_CLASS}
+      >
         <Link
           prefetch={false}
           href={item.url}
@@ -225,7 +272,12 @@ function NavDropdownItem({ item, isActive, isSubItemActive }: NavDropdownItemPro
     <SidebarMenuItem>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <SidebarMenuButton tooltip={item.title} isActive={isActive} disabled={item.disabled}>
+          <SidebarMenuButton
+            tooltip={item.title}
+            isActive={isActive}
+            disabled={item.disabled}
+            className={NAV_BUTTON_CLASS}
+          >
             {Icon ? <Icon /> : <CollapsedIconFallback title={item.title} />}
             <span>{item.title}</span>
           </SidebarMenuButton>
@@ -266,7 +318,12 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
     <Collapsible asChild defaultOpen={defaultOpen} className="group/collapsible">
       <SidebarMenuItem>
         <CollapsibleTrigger asChild>
-          <SidebarMenuButton tooltip={item.title} isActive={isActive} disabled={item.disabled}>
+          <SidebarMenuButton
+            tooltip={item.title}
+            isActive={isActive}
+            disabled={item.disabled}
+            className={NAV_BUTTON_CLASS}
+          >
             {Icon && <Icon />}
             <span>{item.title}</span>
             <ChevronRight className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
@@ -285,6 +342,7 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
                     asChild
                     aria-disabled={subItem.disabled}
                     isActive={isSubItemActive(subItem.url)}
+                    className={NAV_BUTTON_CLASS}
                   >
                     <Link
                       prefetch={false}
@@ -315,8 +373,7 @@ function NavItemBadge({ badge }: { badge?: NavBadge }) {
     <SidebarMenuBadge
       className={cn(
         "rounded-sm border capitalize",
-        badge === "new" &&
-          "border-green-600 text-green-600 peer-hover/menu-button:text-green-600 peer-data-active/menu-button:text-green-600",
+        badge === "new" && "border-success/40 text-success",
         badge === "soon" && "border-muted-foreground text-muted-foreground",
       )}
     >

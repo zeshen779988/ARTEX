@@ -155,6 +155,13 @@ func Open(dsn string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Bound the pool explicitly. The zero-value database/sql pool is unbounded on
+	// both open and idle connections; with several concurrent planners/workers and
+	// the traffic recorder this keeps PG-protected without starvation.
+	sqlDB.SetMaxOpenConns(32)
+	sqlDB.SetMaxIdleConns(8)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
@@ -226,6 +233,12 @@ var builtinAgents = []builtinAgent{
 	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	// CVE 研判:内置「CVE 场景研判」agent。用户从 CVE 漏洞库选中一条公开漏洞并给出
+	// 目标站点与诉求,它核实这个漏洞是否真的适配当前场景,结论写回 cve_assessments。
+	{"cve_analyst", "CVE 研判", "assistant", "CVE 场景研判：给一条公开漏洞 + 目标站点与诉求，核实版本/组件/前置条件是否命中，判定适配、不适配或无法判断并保存结论。", nil, false, intp(0)},
+	// 逆向分析:内置「二进制逆向」agent。用户上传 exe/dll/elf/apk 等二进制(或十六进制
+	// 导入的二进制),它在独立会话里做十六进制、字符串、PE/ELF 结构、导入导出与加壳识别分析。
+	{"reverse_analyst", "逆向分析", "assistant", "二进制逆向分析：对上传的二进制做十六进制切片、字符串提取、PE/ELF/Mach-O 结构解析、导入导出与加壳识别，并回答逆向问题。", nil, false, intp(0)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).

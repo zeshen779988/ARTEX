@@ -146,6 +146,57 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 	return scanFindings(rows)
 }
 
+// RecentFindingsForAssets returns findings from OTHER tasks anchored to any of the
+// given assets (asset rows are global, so the same host/endpoint shows up across
+// engagements). Worker prompts use it as cross-task experience recall.
+func (d *DB) RecentFindingsForAssets(excludeTaskID int64, assetIDs []int64, limit int) ([]*DBFinding, error) {
+	if limit <= 0 || limit > 20 {
+		limit = 8
+	}
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, id := range assetIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(ids) >= 12 {
+			break
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := []any{excludeTaskID}
+	conds := make([]string, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, fmt.Sprintf("[%d]", id))
+		conds = append(conds, fmt.Sprintf(`f.asset_ids @> $%d::jsonb`, len(args)))
+	}
+	args = append(args, limit)
+	q := `SELECT ` + findingSelectCols + `
+		FROM findings f
+		LEFT JOIN tasks t ON f.task_id = t.id
+		WHERE f.task_id IS DISTINCT FROM $1 AND f.task_id IS NOT NULL AND (` + strings.Join(conds, " OR ") + `)
+		ORDER BY f.created_at DESC
+		LIMIT $` + strconv.Itoa(len(args))
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFindings(rows)
+}
+
+// RecentFindingsForAssets on AssetStore delegates to the DB: workers hold only
+// the asset store in their tool layer, so cross-task recall hangs off it.
+func (s *AssetStore) RecentFindingsForAssets(excludeTaskID int64, assetIDs []int64, limit int) ([]*DBFinding, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	return s.db.RecentFindingsForAssets(excludeTaskID, assetIDs, limit)
+}
+
 // FindingFilter narrows a paginated findings query. Empty-string fields mean "no
 // filter on that column". Sort is "severity" (severity desc, then newest) or
 // anything else (newest first).

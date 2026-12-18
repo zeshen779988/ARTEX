@@ -18,6 +18,10 @@ import {
 import { toast } from "sonner";
 
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
+import { PageHeader } from "@/components/page-header";
+import { SectionEmpty } from "@/components/section-empty";
+import { SeverityBadge } from "@/components/severity-badge";
+import { StatCard } from "@/components/stat-card";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
@@ -34,6 +38,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -61,11 +66,13 @@ import {
   findingRowKey,
   fmtTime,
   isSameFinding,
-  SEVERITIES,
   UNASSIGNED_TASK,
 } from "./_components/findings-table";
 
 const FINDING_LIST_PREFERENCE_KEY = "artex_finding_list_preferences";
+
+// 严重度档位常量（本地持有，不再依赖 findings-table 导出）。
+const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 
 // 列表视图:flat = 跨任务平铺大表(默认);grouped = 按任务分组折叠;
 // asset = 左侧资产树 + 右侧该子树下的发现。
@@ -751,13 +758,14 @@ export default function FindingsPage() {
     }
   }
 
+  // KPI 图标盅统一品牌青（StatCard 默认 tone），颜色留给表格里的 SeverityBadge。
   const statCards = [
     { label: "发现总数", value: stats.total, icon: BugIcon },
-    { label: "待处理", value: stats.pending, tone: "text-amber-500", icon: ClockIcon },
-    { label: "严重", value: stats.critical, tone: "text-rose-600", icon: ShieldAlertIcon },
-    { label: "高危", value: stats.high, tone: "text-red-500", icon: TriangleAlertIcon },
-    { label: "中危", value: stats.medium, tone: "text-amber-500", icon: TriangleAlertIcon },
-    { label: "低危", value: stats.low, tone: "text-slate-500", icon: InfoIcon },
+    { label: "待处理", value: stats.pending, icon: ClockIcon },
+    { label: "严重", value: stats.critical, icon: ShieldAlertIcon },
+    { label: "高危", value: stats.high, icon: TriangleAlertIcon },
+    { label: "中危", value: stats.medium, icon: TriangleAlertIcon },
+    { label: "低危", value: stats.low, icon: InfoIcon },
   ];
 
   // 导出弹窗里「当前筛选」的条数:两个视图的筛选一致,只是统计口径来源不同。
@@ -791,8 +799,10 @@ export default function FindingsPage() {
     <Card className="gap-0 py-0">
       <CardContent className="px-0">
         {flat.loading && !flat.loaded ? (
-          <div className="flex min-h-36 items-center justify-center">
-            <Spinner />
+          <div className="flex flex-col gap-2 p-4" aria-busy="true">
+            {Array.from({ length: Math.min(flatPageSize, 10) }, (_, i) => `flat-skeleton-${i}`).map((key) => (
+              <Skeleton key={key} className="h-9" />
+            ))}
           </div>
         ) : (
           <>
@@ -816,35 +826,32 @@ export default function FindingsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">发现</h1>
-          <p className="text-muted-foreground text-sm">跨任务漏洞汇总</p>
-        </div>
-        <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
-          <TabsList>
-            <TabsTrigger value="flat">全部发现</TabsTrigger>
-            <TabsTrigger value="grouped">按任务分组</TabsTrigger>
-            <TabsTrigger value="asset">按资产</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
+      <PageHeader
+        title="发现"
+        description="跨任务漏洞汇总"
+        actions={
+          <>
+            <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
+              <TabsList>
+                <TabsTrigger value="flat">全部发现</TabsTrigger>
+                <TabsTrigger value="grouped">按任务分组</TabsTrigger>
+                <TabsTrigger value="asset">按资产</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            {selectedIds.size > 0 && (
+              <span className="text-muted-foreground text-xs tabular-nums">已选 {selectedIds.size} 条</span>
+            )}
+            <Button size="sm" variant="outline" onClick={openExport}>
+              <DownloadIcon /> 导出
+            </Button>
+          </>
+        }
+      />
       <div className="flex flex-1 flex-col gap-4 md:gap-6">
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          {statCards.map((stat) => {
-            const StatIcon = stat.icon;
-            return (
-              <Card key={stat.label} className="gap-1 py-4">
-                <CardHeader className="px-4">
-                  <CardDescription>{stat.label}</CardDescription>
-                  <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
-                    <StatIcon className="size-5" aria-hidden="true" />
-                    {stat.value}
-                  </CardTitle>
-                </CardHeader>
-              </Card>
-            );
-          })}
+          {statCards.map((stat) => (
+            <StatCard key={stat.label} label={stat.label} value={stat.value} icon={stat.icon} />
+          ))}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -948,15 +955,6 @@ export default function FindingsPage() {
               <SelectItem value="time">按时间</SelectItem>
             </SelectContent>
           </Select>
-
-          <div className="ml-auto flex items-center gap-3">
-            {selectedIds.size > 0 && (
-              <span className="text-xs text-muted-foreground tabular-nums">已选 {selectedIds.size} 条</span>
-            )}
-            <Button size="sm" variant="outline" onClick={openExport}>
-              <DownloadIcon /> 导出
-            </Button>
-          </div>
         </div>
 
         {view === "flat" && flatListCard}
@@ -966,8 +964,10 @@ export default function FindingsPage() {
             <Card className="gap-0 py-3 lg:sticky lg:top-4">
               <CardContent className="flex max-h-[24rem] flex-col px-3 lg:max-h-[calc(100vh-14rem)]">
                 {assetTree.loading && !assetTree.loaded ? (
-                  <div className="flex min-h-36 items-center justify-center">
-                    <Spinner />
+                  <div className="flex flex-col gap-2 py-1" aria-busy="true">
+                    {Array.from({ length: 8 }, (_, i) => `tree-skeleton-${i}`).map((key) => (
+                      <Skeleton key={key} className="h-7" />
+                    ))}
                   </div>
                 ) : (
                   <AssetTree
@@ -1064,8 +1064,8 @@ export default function FindingsPage() {
                           if (count === 0) return null;
                           return (
                             <span key={level} className="inline-flex items-center gap-1">
-                              <StatusBadge domain="severity" value={level} dot />
-                              <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                              <SeverityBadge value={level} />
+                              <span className="text-muted-foreground text-xs tabular-nums">{count}</span>
                             </span>
                           );
                         })}
@@ -1088,8 +1088,12 @@ export default function FindingsPage() {
                   {groupOpen && (
                     <CardContent className="px-0">
                       {state.loading && !state.loaded ? (
-                        <div className="flex min-h-36 items-center justify-center">
-                          <Spinner />
+                        <div className="flex flex-col gap-2 p-4" aria-busy="true">
+                          {Array.from({ length: Math.min(state.pageSize, 10) }, (_, i) => `group-skeleton-${i}`).map(
+                            (key) => (
+                              <Skeleton key={key} className="h-9" />
+                            ),
+                          )}
                         </div>
                       ) : (
                         <>
@@ -1109,8 +1113,10 @@ export default function FindingsPage() {
               );
             })}
             {groups.length === 0 && (
-              <Card>
-                <CardContent className="py-12 text-center text-sm text-muted-foreground">没有匹配的发现。</CardContent>
+              <Card className="gap-0 py-0">
+                <CardContent className="px-0">
+                  <SectionEmpty icon={BugIcon} title="没有匹配的发现。" />
+                </CardContent>
               </Card>
             )}
             <TablePagination

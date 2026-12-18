@@ -2,8 +2,9 @@
 
 import * as React from "react";
 
-import { BarChart3Icon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, SearchIcon, TerminalIcon } from "lucide-react";
+import { BarChart3Icon, ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "lucide-react";
 
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -13,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
+import { toneClasses } from "@/lib/status";
 import type { CommandRecord, ToolStat } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +50,22 @@ function truncate(s: string, maxLen: number): string {
 
 const PAGE_SIZES = [25, 50, 100];
 const CMD_MAX_LEN = 80;
+// 首屏加载骨架行数（表格形态，禁 spinner 居中白屏）。
+const SKELETON_KEYS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6", "sk-7", "sk-8"];
+
+// 执行结果软徽章：成功=success、失败=destructive。
+function ExecStatusBadge({ isError }: { isError: boolean }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-md border px-2 py-0.5 font-medium text-xs",
+        isError ? toneClasses.red : toneClasses.green,
+      )}
+    >
+      {isError ? "失败" : "成功"}
+    </span>
+  );
+}
 
 export default function CommandsPage() {
   const [page, setPage] = React.useState(0);
@@ -127,13 +145,14 @@ export default function CommandsPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <TerminalIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="text-xl font-semibold tracking-tight">工具执行</h1>
-          <Badge variant="secondary">{total}</Badge>
-        </div>
-      </div>
+      <PageHeader
+        title="工具执行"
+        badges={
+          <Badge variant="secondary" className="tabular-nums">
+            {total}
+          </Badge>
+        }
+      />
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -214,58 +233,52 @@ export default function CommandsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loading && commands.length === 0 ? (
+                {loading &&
+                  commands.length === 0 &&
+                  SKELETON_KEYS.map((key) => (
+                    <TableRow key={key}>
+                      <TableCell colSpan={6}>
+                        <div className="h-4 animate-pulse rounded-md bg-muted" />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                {!loading && commands.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={6} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                    </TableCell>
-                  </TableRow>
-                ) : commands.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
+                    <TableCell colSpan={6} className="py-12 text-center text-muted-foreground text-sm">
                       暂无工具执行记录
                     </TableCell>
                   </TableRow>
-                ) : (
-                  commands.map((cmd) => (
-                    <TableRow
-                      key={cmd.id}
-                      className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
-                      onClick={() => setSelected(cmd)}
-                    >
-                      <TableCell className="text-xs text-muted-foreground tabular-nums">
-                        {fmtTime(cmd.created_at)}
-                      </TableCell>
-                      <TableCell className="text-xs font-mono text-muted-foreground">#{cmd.exploration_id}</TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="text-xs font-mono">
-                          {cmd.worker || "-"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="secondary" className="text-xs font-mono">
-                          {cmd.tool || "-"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="max-w-0">
-                        <code className="block truncate font-mono text-xs">
-                          {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
-                        </code>
-                      </TableCell>
-                      <TableCell>
-                        {cmd.is_error ? (
-                          <Badge variant="destructive" className="text-xs">
-                            失败
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary" className="text-xs text-emerald-600">
-                            成功
-                          </Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))
                 )}
+                {commands.map((cmd) => (
+                  <TableRow
+                    key={cmd.id}
+                    className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
+                    onClick={() => setSelected(cmd)}
+                  >
+                    <TableCell className="text-xs text-muted-foreground tabular-nums">
+                      {fmtTime(cmd.created_at)}
+                    </TableCell>
+                    <TableCell className="text-xs font-mono text-muted-foreground">#{cmd.exploration_id}</TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="text-xs font-mono">
+                        {cmd.worker || "-"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="secondary" className="text-xs font-mono">
+                        {cmd.tool || "-"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="max-w-0">
+                      <code className="block truncate font-mono text-xs">
+                        {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
+                      </code>
+                    </TableCell>
+                    <TableCell>
+                      <ExecStatusBadge isError={cmd.is_error} />
+                    </TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
           </div>
@@ -287,7 +300,7 @@ export default function CommandsPage() {
                   {statsErrors > 0 && (
                     <>
                       {" · 失败 "}
-                      <span className="tabular-nums text-red-600 dark:text-red-400">{statsErrors}</span>
+                      <span className="text-destructive tabular-nums">{statsErrors}</span>
                     </>
                   )}
                 </>
@@ -295,13 +308,17 @@ export default function CommandsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {statsLoading && stats.length === 0 ? (
-            <div className="py-10 text-center">
-              <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+          {statsLoading && stats.length === 0 && (
+            <div className="space-y-2 py-2">
+              {SKELETON_KEYS.slice(0, 5).map((key) => (
+                <div key={key} className="h-9 animate-pulse rounded-md bg-muted" />
+              ))}
             </div>
-          ) : stats.length === 0 ? (
-            <div className="py-10 text-center text-sm text-muted-foreground">暂无统计数据</div>
-          ) : (
+          )}
+          {!statsLoading && stats.length === 0 && (
+            <div className="py-10 text-center text-muted-foreground text-sm">暂无统计数据</div>
+          )}
+          {stats.length > 0 && (
             <div className="-mr-2 max-h-[55vh] space-y-1 overflow-auto pr-2">
               {stats.map((s) => (
                 <div key={s.tool} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md p-2">
@@ -309,7 +326,7 @@ export default function CommandsPage() {
                     <div className="flex items-center gap-2">
                       <span className="truncate font-mono text-xs font-medium">{s.tool}</span>
                       {s.errors > 0 && (
-                        <span className="text-[11px] tabular-nums text-red-600 dark:text-red-400">失败 {s.errors}</span>
+                        <span className="text-[11px] text-destructive tabular-nums">失败 {s.errors}</span>
                       )}
                     </div>
                     <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
@@ -349,15 +366,7 @@ export default function CommandsPage() {
                   <Badge variant="secondary" className="text-xs font-mono">
                     {selected.tool || "-"}
                   </Badge>
-                  {selected.is_error ? (
-                    <Badge variant="destructive" className="text-xs">
-                      失败
-                    </Badge>
-                  ) : (
-                    <Badge variant="secondary" className="text-xs text-emerald-600">
-                      成功
-                    </Badge>
-                  )}
+                  <ExecStatusBadge isError={selected.is_error} />
                 </div>
               </SheetHeader>
               <div className="grid min-h-0 flex-1 grid-rows-2 divide-y">
@@ -375,7 +384,7 @@ export default function CommandsPage() {
                     <pre
                       className={cn(
                         "p-5 font-mono text-xs break-all whitespace-pre-wrap",
-                        selected.is_error && "text-red-600 dark:text-red-400",
+                        selected.is_error && "text-destructive",
                       )}
                     >
                       {selected.output || "（空）"}

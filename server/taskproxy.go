@@ -47,14 +47,17 @@ type taskProxyManager struct {
 	globalProxy func() string // 无隧道时的回落上游(Manager.GlobalProxy,每轮读)
 	portMin     int           // 实例监听端口池(默认 21100-21199,见 config.TaskProxyPortRange)
 	portMax     int
-	mu          sync.Mutex
-	proxies     map[int64]*taskProxyInst
+	// onRecord, if set, receives every recorded exchange for surface promotion.
+	// It must be non-blocking (see traffic.RecordHook).
+	onRecord func(taskID int64, ev traffic.RecordEvent)
+	mu       sync.Mutex
+	proxies  map[int64]*taskProxyInst
 }
 
-func newTaskProxyManager(dir string, store tunnelLister, globalProxy func() string, portMin, portMax int) *taskProxyManager {
+func newTaskProxyManager(dir string, store tunnelLister, globalProxy func() string, portMin, portMax int, onRecord func(int64, traffic.RecordEvent)) *taskProxyManager {
 	return &taskProxyManager{
 		dir: filepath.Join(dir, "traffic-tasks"), store: store, globalProxy: globalProxy,
-		portMin: portMin, portMax: portMax, proxies: map[int64]*taskProxyInst{},
+		portMin: portMin, portMax: portMax, proxies: map[int64]*taskProxyInst{}, onRecord: onRecord,
 	}
 }
 
@@ -127,6 +130,21 @@ func (m *taskProxyManager) ForTask(ctx context.Context, taskID int64) (addr, caC
 	return inst.tr.ProxyAddr(), inst.tr.CACertPath()
 }
 
+// TrafficForTask returns the task's own MITM store when an instance already
+// exists, else nil. It never builds one: a read-only tool call must not spawn a
+// proxy as a side effect.
+func (m *taskProxyManager) TrafficForTask(taskID int64) *traffic.Traffic {
+	if taskID <= 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if inst := m.proxies[taskID]; inst != nil {
+		return inst.tr
+	}
+	return nil
+}
+
 // buildLocked 建实例:分配端口 → traffic.Open(独立目录/CA)→ 初始上游 → 起监听
 // → 端口登记进审计台账。调用方必须持 m.mu。
 func (m *taskProxyManager) buildLocked(ctx context.Context, taskID int64) (*taskProxyInst, error) {
@@ -142,6 +160,10 @@ func (m *taskProxyManager) buildLocked(ctx context.Context, taskID int64) (*task
 		net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		return nil, err
+	}
+	if m.onRecord != nil {
+		taskID := taskID
+		tr.SetRecordHook(func(ev traffic.RecordEvent) { m.onRecord(taskID, ev) })
 	}
 	inst := &taskProxyInst{tr: tr, port: port}
 	if up, err := m.resolveUpstream(ctx, taskID); err != nil {

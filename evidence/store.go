@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -119,7 +120,12 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 		return "", err
 	}
 	defer d.Close()
-	return hash, d.Sync()
+	// Windows returns ERROR_ACCESS_DENIED for FlushFileBuffers on a directory
+	// handle; the rename above is already durable there, so skip the dir fsync.
+	if err := d.Sync(); err != nil && !(runtime.GOOS == "windows" && os.IsPermission(err)) {
+		return "", err
+	}
+	return hash, nil
 }
 
 // StageFindingsExport freezes bindings/report versions and makes private body

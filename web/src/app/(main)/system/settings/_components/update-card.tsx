@@ -201,7 +201,7 @@ export function UpdateCard() {
     // 设置页是多列瀑布流布局，卡片自己负责行间距并禁止跨列断开（见 page.tsx 的注释）。
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
+        <CardTitle className="flex items-center gap-2">
           <DownloadIcon className="size-4" />
           版本与更新
         </CardTitle>
@@ -242,7 +242,7 @@ export function UpdateCard() {
         </div>
 
         {info?.boot_notice && (
-          <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
+          <p className="flex items-start gap-2 rounded-md border border-warning/25 bg-warning/10 p-2 text-warning text-xs dark:border-warning/30 dark:bg-warning/5">
             <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
             {info.boot_notice}
           </p>
@@ -274,7 +274,7 @@ export function UpdateCard() {
 
         {info && !info.has_update && info.comparable && !info.error && (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <CheckCircle2Icon className="size-3.5 text-emerald-600" />
+            <CheckCircle2Icon className="size-3.5 text-success" />
             当前已是最新版本。
           </p>
         )}

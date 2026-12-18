@@ -1,8 +1,8 @@
 "use client";
 
 import * as React from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import dynamic from "next/dynamic";
+import type { Components } from "react-markdown";
 
 // Tailwind-styled element overrides (no typography plugin in this project, so we
 // style each element). `node` is stripped — it's not a valid DOM attribute.
@@ -48,12 +48,31 @@ const components: Components = {
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 
+// react-markdown + micromark family is ~140KB and was eagerly loaded on chat,
+// task detail and reverse pages. Split it into its own chunk; the first paint
+// shows the plain text for the fraction of a second before hydration.
+const MarkdownBody = dynamic(
+  async () => {
+    const [{ default: ReactMarkdown }, { default: remarkGfm }] = await Promise.all([
+      import("react-markdown"),
+      import("remark-gfm"),
+    ]);
+    function Renderer({ text }: { text: string }) {
+      return (
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+          {text}
+        </ReactMarkdown>
+      );
+    }
+    return Renderer;
+  },
+  { ssr: false, loading: () => null },
+);
+
 export function Markdown({ text }: { text: string }) {
   return (
     <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {text}
-      </ReactMarkdown>
+      <MarkdownBody text={text} />
     </div>
   );
 }

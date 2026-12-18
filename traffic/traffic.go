@@ -91,6 +91,10 @@ const (
 	// maxInlineBody is the cutoff between a body stored inline (SQLite column) and
 	// one spilled to the content-addressed blob store.
 	maxInlineBody = 256 * 1024
+	// maxSurfaceBody caps the request body copied into a RecordEvent; parameter
+	// extraction only needs the head of a body, and the recorder must not retain
+	// multi-megabyte buffers for every exchange.
+	maxSurfaceBody = 64 * 1024
 	// blobPreview is how much of a spilled body stays inline so readers can tell
 	// what it is (JSON shape, SQL dump header, ZIP magic) without fetching it.
 	blobPreview = 8 * 1024
@@ -118,6 +122,12 @@ type Traffic struct {
 	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
 	seq   atomic.Int64
 	proxy *mproxy.Proxy
+	// onRecord, if set, receives a compact post-commit view of every recorded
+	// exchange (host/method/url/template/content-type/cookie/status + capped
+	// request body). It runs under wmu and MUST be non-blocking: fan out to a
+	// queue, never do network or DB work inline. Used by the server to promote
+	// recorded traffic into endpoint assets (surface auto-promotion).
+	onRecord RecordHook
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -628,6 +638,32 @@ func proxyCausedErr(err error) bool {
 	return false
 }
 
+// RecordEvent is a compact post-commit view of one recorded exchange. RequestBody
+// is capped to maxSurfaceBody; consumers must treat it as untrusted target data.
+type RecordEvent struct {
+	Host        string
+	Method      string
+	URL         string
+	URLTemplate string
+	ContentType string
+	Cookie      string
+	Status      int
+	SourceIP    string // 发起该请求的客户端地址（代理侧看到的 peer IP），应急响应按源 IP 归因
+	RequestBody []byte
+}
+
+// RecordHook receives RecordEvents from the recorder. See Traffic.onRecord for
+// the non-blocking contract.
+type RecordHook func(RecordEvent)
+
+// SetRecordHook installs the post-commit callback. Safe to call before Start;
+// the hook itself is read under wmu by record().
+func (t *Traffic) SetRecordHook(h RecordHook) {
+	t.wmu.Lock()
+	t.onRecord = h
+	t.wmu.Unlock()
+}
+
 // record persists one exchange entirely in SQLite: metadata, bodies and the
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
@@ -704,6 +740,30 @@ VALUES(?,?,?,?,?,?,?)`,
 
 	if err := tx.Commit(); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
+		return
+	}
+	if t.onRecord != nil {
+		body := f.Request.Body
+		if len(body) > maxSurfaceBody {
+			body = body[:maxSurfaceBody]
+		}
+		srcIP := ""
+		if f.ConnContext != nil && f.ConnContext.ClientConn != nil && f.ConnContext.ClientConn.Conn != nil {
+			if a := f.ConnContext.ClientConn.Conn.RemoteAddr(); a != nil {
+				srcIP = a.String()
+				if h, _, err := net.SplitHostPort(srcIP); err == nil {
+					srcIP = h
+				}
+			}
+		}
+		t.onRecord(RecordEvent{
+			Host: host, Method: method, URL: url, URLTemplate: tmpl,
+			ContentType: f.Request.Header.Get("Content-Type"),
+			Cookie:      f.Request.Header.Get("Cookie"),
+			Status:      f.Response.StatusCode,
+			SourceIP:    srcIP,
+			RequestBody: append([]byte(nil), body...),
+		})
 	}
 }
 
@@ -1891,6 +1951,23 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 // Tools exposes traffic lookup to work agents so they query already-captured
 // traffic instead of re-curling the same resource (token + dedup win).
 func (t *Traffic) Tools() []actool.CoreTool {
+	return t.ToolsFor(func(context.Context) *Traffic { return t })
+}
+
+// ToolsFor is Tools with a per-call store resolver. The server passes a resolver
+// that returns the calling run's per-task MITM store when one exists; without it
+// traffic_search/get/blob would only see the global recorder and be blind to the
+// traffic a task's own worker just produced.
+func (t *Traffic) ToolsFor(resolve func(context.Context) *Traffic) []actool.CoreTool {
+	if resolve == nil {
+		resolve = func(context.Context) *Traffic { return t }
+	}
+	store := func(ctx context.Context) *Traffic {
+		if tr := resolve(ctx); tr != nil {
+			return tr
+		}
+		return t
+	}
 	allow := func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 		return permission.Allowed()
 	}
@@ -1912,7 +1989,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Host, Contains string
 				BodyContains   string `json:"body_contains"`
@@ -1923,7 +2000,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if strings.TrimSpace(a.Host) == "" {
 				return actool.Errorf("host 为必填参数：请指定裸主机、主机:端口或完整 URL，避免全库扫描。"), nil
 			}
-			rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
+			rows, err := store(ctx).query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -1957,10 +2034,10 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct{ ID string }
 			_ = json.Unmarshal(in, &a)
-			req, resp, err := t.Get(a.ID)
+			req, resp, err := store(ctx).Get(a.ID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -1982,7 +2059,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Hash   string
 				Offset int64
@@ -1992,7 +2069,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if a.Length <= 0 || a.Length > maxBlobRead {
 				a.Length = maxBlobRead
 			}
-			data, total, err := t.BlobRange(a.Hash, a.Offset, a.Length)
+			data, total, err := store(ctx).BlobRange(a.Hash, a.Offset, a.Length)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -2007,7 +2084,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob}
+	return []actool.CoreTool{search, get, blob, replayTool(store)}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

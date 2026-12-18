@@ -1,29 +1,62 @@
 // Centralised status → color/label semantics, reused across the whole app.
 // Spec §8.3: 意图 / 覆盖 / 任务 / 严重度 each have a consistent color set.
+//
+// 语义色契约（UI 刷新终稿 §4）：
+// - 状态（running/done/failed/queued…）一律软徽章（/10 浅底或 /5 深底 + 本色文字 + 圆点）。
+// - 严重度（critical/high/medium/low/info）走 severity-* token；critical 是全站唯一实心语义徽章。
+// - violet 保留 tailwind 字面量，属文档化特许例外，仅限「预算耗尽 / 风险接受 / planner」三处。
 
-export type Tone = "neutral" | "blue" | "green" | "amber" | "red" | "rose" | "violet" | "slate";
+export type Tone =
+  | "neutral"
+  | "blue"
+  | "green"
+  | "amber"
+  | "red"
+  | "rose"
+  | "orange"
+  | "gold"
+  | "gray"
+  | "violet"
+  | "slate";
 
 export const toneClasses: Record<Tone, string> = {
   neutral: "bg-muted text-muted-foreground border-transparent",
-  blue: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20",
-  green: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-  amber: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20",
-  red: "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20",
-  // rose 用作「严重」——实心高强调,视觉上明显高于「高危」的软红描边。
-  rose: "bg-rose-600 text-white border-rose-600 dark:bg-rose-600 dark:text-white",
+  // blue = 进行中（info 蓝，与 primary 青分色相）。
+  blue: "bg-info/10 text-info border-info/25 dark:bg-info/5 dark:border-info/30",
+  // green = 成功。
+  green: "bg-success/10 text-success border-success/25 dark:bg-success/5 dark:border-success/30",
+  // amber = 排队/暂停/超时。
+  amber: "bg-warning/10 text-warning border-warning/25 dark:bg-warning/5 dark:border-warning/30",
+  // red = 失败/拦截。
+  red: "bg-destructive/10 text-destructive border-destructive/25 dark:bg-destructive/5 dark:border-destructive/30",
+  // rose 用作「严重」——实心高强调,视觉上明显高于「高危」的描边 chip。
+  rose: "bg-severity-critical text-severity-critical-foreground border-transparent",
+  // orange = 高危。
+  orange:
+    "bg-severity-high/10 text-severity-high border-severity-high/40 dark:bg-severity-high/5 dark:border-severity-high/30",
+  // gold = 中危。
+  gold: "bg-severity-medium/10 text-severity-medium border-severity-medium/40 dark:bg-severity-medium/5 dark:border-severity-medium/30",
+  // gray = 低危。
+  gray: "bg-severity-low/10 text-severity-low border-severity-low/40 dark:bg-severity-low/5 dark:border-severity-low/30",
+  // violet 保留 tailwind 字面量（文档化特许例外，见文件头注释）。
   violet: "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/20",
-  slate: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/20",
+  // slate = 历史/停止等中性归档态，配方与 neutral 相同。
+  slate: "bg-muted text-muted-foreground border-transparent",
 };
 
 export const toneDot: Record<Tone, string> = {
   neutral: "bg-muted-foreground",
-  blue: "bg-blue-500",
-  green: "bg-emerald-500",
-  amber: "bg-amber-500",
-  red: "bg-red-500",
-  rose: "bg-white",
+  blue: "bg-info",
+  green: "bg-success",
+  amber: "bg-warning",
+  red: "bg-destructive",
+  // rose 为实心徽章，圆点用其 foreground（白点）。
+  rose: "bg-severity-critical-foreground",
+  orange: "bg-severity-high",
+  gold: "bg-severity-medium",
+  gray: "bg-severity-low",
   violet: "bg-violet-500",
-  slate: "bg-slate-500",
+  slate: "bg-muted-foreground",
 };
 
 interface StatusMeta {
@@ -41,13 +74,13 @@ const intent: Record<string, StatusMeta> = {
   // exhausted = 达到步数/时间预算被中途掐断、只写回部分结果（非方向已探尽）。
   exhausted: { label: "预算耗尽", tone: "violet" },
   // stopped = 历史软删除状态（保留,历史数据）。
-  stopped: { label: "已停止", tone: "slate" },
+  stopped: { label: "已停止", tone: "neutral" },
   // deleted = 用户假删除了该意图（保留节点与血缘，删除原因见 delete_reason 字段）。
-  deleted: { label: "已删除", tone: "slate" },
+  deleted: { label: "已删除", tone: "neutral" },
 };
 
 const task: Record<string, StatusMeta> = {
-  created: { label: "已创建", tone: "slate" },
+  created: { label: "已创建", tone: "neutral" },
   queued: { label: "排队中", tone: "amber" },
   running: { label: "运行中", tone: "blue" },
   paused: { label: "已暂停", tone: "amber" },
@@ -58,9 +91,10 @@ const task: Record<string, StatusMeta> = {
 
 const severity: Record<string, StatusMeta> = {
   critical: { label: "严重", tone: "rose" },
-  high: { label: "高危", tone: "red" },
-  medium: { label: "中危", tone: "amber" },
-  low: { label: "低危", tone: "slate" },
+  high: { label: "高危", tone: "orange" },
+  medium: { label: "中危", tone: "gold" },
+  low: { label: "低危", tone: "gray" },
+  info: { label: "信息", tone: "blue" },
 };
 
 const finding: Record<string, StatusMeta> = {
@@ -94,7 +128,7 @@ const audit: Record<string, StatusMeta> = {
 };
 
 const node: Record<string, StatusMeta> = {
-  observed: { label: "观测", tone: "slate" },
+  observed: { label: "观测", tone: "neutral" },
   confirmed: { label: "确认", tone: "green" },
   tombstoned: { label: "废弃", tone: "neutral" },
 };

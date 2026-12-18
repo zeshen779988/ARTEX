@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -56,13 +57,17 @@ func TestWireTools(t *testing.T) {
 	if _, ok := worker["record_fact"]; !ok {
 		t.Error("worker lost record_fact")
 	}
-	// SDK generic tools aren't seeded → ToolResolve passes them through unchanged
-	// (same object, original description — not decorated). No startup prune touches
-	// non-catalog rows, so future user-defined custom tools survive too.
+	// SDK generic tools aren't seeded → ToolResolve passes them through (same object,
+	// original description) except the code-owned coupling notes: worker Bash always
+	// carries the ARTEX_UA discipline (assembly.go bashUANote), which is not a tools-
+	// table decoration. No startup prune touches non-catalog rows, so future
+	// user-defined custom tools survive too.
 	if bash, ok := worker["Bash"]; !ok {
 		t.Error("worker lost Bash (should pass through)")
-	} else if bash.Description() != actool.NewBash().Description() {
-		t.Error("Bash should pass through undecorated, but description changed")
+	} else if strings.Contains(bash.Description(), "EDITED DESC") {
+		t.Error("Bash must not be decorated from the tools table")
+	} else if !strings.Contains(bash.Description(), "ARTEX_UA") {
+		t.Error("worker Bash should carry only the code-owned ARTEX_UA note")
 	}
 	// planner is not bound to record_fact → resolving a base that contains it drops it.
 	planner := names(agent.ToolResolve(ctx, "planner", base))

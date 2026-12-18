@@ -12,6 +12,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarSeparator,
 } from "@/components/ui/sidebar";
 import { APP_CONFIG } from "@/config/app-config";
 import { useCurrentUser } from "@/hooks/use-current-user";
@@ -20,8 +21,6 @@ import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { NavMain } from "./nav-main";
 import { NavUser } from "./nav-user";
-import { SidebarSupportCard } from "./sidebar-support-card";
-
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const currentUser = useCurrentUser();
@@ -38,25 +37,39 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   return (
     <Sidebar {...props} variant={variant} collapsible={collapsible}>
-      <SidebarHeader>
+      <SidebarHeader className="px-3 pt-3 pb-2">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild>
+            <SidebarMenuButton
+              asChild
+              size="lg"
+              tooltip={APP_CONFIG.name}
+              className="h-auto gap-2.5 rounded-xl px-2 py-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-1.5"
+            >
               <Link prefetch={false} href="/function/tasks">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/logo.png" alt="ARTEX" width={40} height={40} className="shrink-0" />
-                <span className="font-semibold text-base">{APP_CONFIG.name}</span>
+                <img
+                  src="/sidebar-avatar.jpg"
+                  alt="ARTEX"
+                  width={36}
+                  height={36}
+                  className="size-9 shrink-0 rounded-lg object-cover ring-1 ring-sidebar-border"
+                />
+                <span className="flex min-w-0 flex-col text-left leading-tight group-data-[collapsible=icon]:hidden">
+                  <span className="truncate font-semibold text-[15px] tracking-tight">{APP_CONFIG.name}</span>
+                  <span className="truncate text-[11px] text-muted-foreground">AI 渗透作战平台</span>
+                </span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent>
+      <SidebarSeparator className="mx-3 my-0 w-auto bg-sidebar-border/70" />
+      <SidebarContent className="px-1.5 py-1">
         <NavMain items={sidebarItems} />
-        {/* <NavDocuments items={data.documents} /> */}
-        {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
       </SidebarContent>
-      <SidebarFooter>
+      <SidebarSeparator className="mx-3 my-0 w-auto bg-sidebar-border/70" />
+      <SidebarFooter className="px-3 pt-2 pb-3">
         <NavUser user={currentUser} />
       </SidebarFooter>
     </Sidebar>

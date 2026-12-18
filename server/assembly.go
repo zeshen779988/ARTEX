@@ -85,7 +85,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				}
 				cl, err := connectMCP(ctx, m)
 				if err != nil {
-					log.Printf("[mcp] %s 连接失败: %v", m.Name, err)
+					logMCPFailureOnce(m.Name, err)
 					continue
 				}
 				closers = append(closers, cl)
@@ -142,6 +142,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
 			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
+				// Lexical skill search: the per-turn listing only advertises the
+				// route-* domain indexes (278 full descriptions cost ~28k chars per
+				// request); everything else is reachable through skill_search.
+				extra = append(extra, reg.SearchTool())
 		}
 
 		// host tools (traffic / orchestration / custom) — added to every agent's base;

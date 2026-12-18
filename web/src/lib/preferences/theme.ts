@@ -15,8 +15,8 @@ export const THEME_PRESET_OPTIONS = [
     label: "Default",
     value: "default",
     primary: {
-      light: "oklch(0.205 0 0)",
-      dark: "oklch(0.922 0 0)",
+      light: "oklch(0.47 0.08 205)",
+      dark: "oklch(0.8 0.12 198)",
     },
   },
   {
@@ -25,6 +25,14 @@ export const THEME_PRESET_OPTIONS = [
     primary: {
       light: "oklch(0.6489 0.237 26.9728)",
       dark: "oklch(0.7044 0.1872 23.1858)",
+    },
+  },
+  {
+    label: "Mission Control",
+    value: "mission-control",
+    primary: {
+      light: "oklch(0.47 0.08 205)",
+      dark: "oklch(0.8 0.12 198)",
     },
   },
   {

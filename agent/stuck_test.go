@@ -133,6 +133,31 @@ func TestStuckCooldown(t *testing.T) {
 	}
 }
 
+func TestStuckNoProgress(t *testing.T) {
+	cfg := testStuckConfig()
+	cfg.SameSigTrigger = 100
+	cfg.FailTrigger = 100
+	cfg.NoProgressTrigger = 5
+	cfg.Cooldown = 0
+	d := NewStuckDetector(cfg)
+	var ev *StuckEvent
+	for i := 0; i < 5; i++ {
+		ev = d.Observe("Bash", fmt.Sprintf("distinct output %d", i), false)
+	}
+	if ev == nil || ev.Kind != "no_progress" {
+		t.Fatalf("5 步零写回应触发 no_progress, got %+v", ev)
+	}
+	// 一次成功写回重置窗口:之后不足 5 步不应再触发。
+	if got := d.Observe("record_fact", "ok", false); got != nil {
+		t.Fatalf("写回不应触发停滞: %+v", got)
+	}
+	for i := 0; i < 4; i++ {
+		if got := d.Observe("Bash", fmt.Sprintf("more output %d", i), false); got != nil {
+			t.Fatalf("写回后 4 步内不应触发, got %+v", got)
+		}
+	}
+}
+
 func TestStuckMaxFires(t *testing.T) {
 	cfg := testStuckConfig()
 	d := NewStuckDetector(cfg)

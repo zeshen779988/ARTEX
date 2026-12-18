@@ -72,9 +72,10 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 		t.Fatalf("bad task payload: %v", out)
 	}
 
-	// the exploration owns goal node(s) — goal seeding is async, poll briefly
+	// the exploration owns goal node(s) — goal seeding is async and runs a real
+	// LLM decomposition (seconds, not milliseconds), so poll generously.
 	var goals []*db.Node
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 150; i++ {
 		goals, err = m.pg.Exploration(expID).ListByKind("goal", 10)
 		if err != nil || len(goals) > 0 {
 			break

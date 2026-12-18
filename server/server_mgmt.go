@@ -1831,6 +1831,11 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
 	// engine's provider has to be rebuilt either way.
 	s.reapplyActiveProfile()
+	// A saved profile is exactly the event that can fix a 401 — lift the auth
+	// freeze so parked intents probe the new key immediately.
+	if s.engine != nil {
+		s.engine.ClearLLMAuthHold()
+	}
 	writeJSON(w, 200, map[string]any{"id": id})
 }
 
@@ -1935,6 +1940,9 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateProfileAgents() // active change may affect pinned-task fallbacks
 	s.reapplyActiveProfile()    // switch the running engine to the newly activated profile
+	if s.engine != nil {
+		s.engine.ClearLLMAuthHold()
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -1968,6 +1976,11 @@ func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
 		for id := range s.llmHealth.Snapshot() {
 			s.llmHealth.Reset(id)
 		}
+	}
+	// "立即恢复" also lifts an engine-level auth freeze — the operator explicitly
+	// asked the next claim to try again.
+	if s.engine != nil {
+		s.engine.ClearLLMAuthHold()
 	}
 	writeJSON(w, 200, s.llmPoolStatus())
 }
@@ -2051,10 +2064,21 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	// Build HTTP client with optional proxy.
 	transport := &http.Transport{}
-	if p := strings.TrimSpace(req.Proxy); p != "" {
-		if pu, err := url.Parse(p); err == nil {
-			transport.Proxy = http.ProxyURL(pu)
+	// 表单没填代理时回落到该配置实际会用的出口（已存代理 > VPN 出口），
+	// 否则「模型列表拉得到」而正式请求走别的出口，会给出错误的安全感。
+	proxyForList := strings.TrimSpace(req.Proxy)
+	if proxyForList == "" {
+		if req.ProfileID != nil {
+			if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
+				proxyForList = s.profileProxy(p.Proxy)
+			}
 		}
+		if proxyForList == "" {
+			proxyForList = s.profileProxy("")
+		}
+	}
+	if pu, err := url.Parse(proxyForList); err == nil && proxyForList != "" {
+		transport.Proxy = http.ProxyURL(pu)
 	}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
 

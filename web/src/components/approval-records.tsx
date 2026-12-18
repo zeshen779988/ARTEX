@@ -15,17 +15,19 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { PageHeader } from "@/components/page-header";
+import { SectionEmpty } from "@/components/section-empty";
 import { TablePagination } from "@/components/table-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
+import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import type {
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -99,13 +101,23 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
   );
 }
 
+// 审批状态语义（UI 刷新终稿 §4）：放行=success、拦截=destructive、待审批/超时=warning（排队态）。
+const approvalTone: Record<string, Tone> = { pending: "amber", allowed: "green", denied: "red", timeout: "amber" };
+
 function StatusBadge({ status }: { status: string }) {
   const labels: Record<string, string> = { pending: "待审批", allowed: "已允许", denied: "已拒绝", timeout: "已超时" };
-  let variant: "default" | "destructive" | "secondary" | "outline" = "outline";
-  if (status === "allowed") variant = "default";
-  if (status === "denied") variant = "destructive";
-  if (status === "pending") variant = "secondary";
-  return <Badge variant={variant}>{labels[status] ?? status}</Badge>;
+  const tone = approvalTone[status] ?? "neutral";
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 font-medium text-xs",
+        toneClasses[tone],
+      )}
+    >
+      <span className={cn("size-1.5 rounded-full", toneDot[tone])} />
+      {labels[status] ?? status}
+    </span>
+  );
 }
 
 function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; showReason?: boolean }) {
@@ -681,7 +693,9 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         // filter. Older requests must remain actionable even when newer decisions
         // fill the page or a filter would hide them.
         const [history, pending] = await Promise.allSettled([
-          taskId ? api.interceptTaskPage(taskId, page, pageSize, filter) : api.interceptHistoryPage(page, pageSize, filter),
+          taskId
+            ? api.interceptTaskPage(taskId, page, pageSize, filter)
+            : api.interceptHistoryPage(page, pageSize, filter),
           api.interceptPending(),
         ]);
         if (id !== request.current) return;
@@ -776,20 +790,36 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       ...row,
     }));
   const title = taskId ? "拦截审批" : "审批记录";
+  const refreshButton = (
+    <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading || refreshing}>
+      <RefreshCwIcon data-icon="inline-start" className={cn(refreshing && "animate-spin")} />
+      刷新
+    </Button>
+  );
+  const pendingBadge = pending.length ? <Badge variant="secondary">{pending.length} 待审批</Badge> : null;
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <ClipboardListIcon className="size-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl">{title}</h1>
-          {pending.length ? <Badge variant="secondary">{pending.length} 待审批</Badge> : null}
+      {taskId ? (
+        // 嵌在任务详情 full-bleed 页内：页头降级为分区标题（h2），全页 h1 仍归任务详情所有。
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ClipboardListIcon className="size-5 text-muted-foreground" />
+            <h2 className="font-semibold text-lg tracking-tight">{title}</h2>
+            {pendingBadge}
+          </div>
+          {refreshButton}
         </div>
-        <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading || refreshing}>
-          <RefreshCwIcon data-icon="inline-start" className={cn(refreshing && "animate-spin")} />
-          刷新
-        </Button>
-      </div>
-      <p className="text-muted-foreground text-sm">展开记录查看工具请求和审批裁决，以及当时的上下文与执行结果。</p>
+      ) : (
+        <PageHeader
+          title={title}
+          description="展开记录查看工具请求和审批裁决，以及当时的上下文与执行结果。"
+          badges={pendingBadge}
+          actions={refreshButton}
+        />
+      )}
+      {taskId ? (
+        <p className="text-muted-foreground text-sm">展开记录查看工具请求和审批裁决，以及当时的上下文与执行结果。</p>
+      ) : null}
       <FieldGroup className="flex-row flex-wrap items-end gap-3" aria-label="审批记录筛选">
         <Field className="w-full sm:w-40">
           <FieldLabel htmlFor={`${filterID}-status`}>审批状态</FieldLabel>
@@ -877,19 +907,15 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           </div>
         ) : null}
         {!loading && !rows.length && !error ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <ClipboardListIcon />
-              </EmptyMedia>
-              <EmptyTitle>{filtered ? "没有符合筛选条件的审批记录" : "暂无审批记录"}</EmptyTitle>
-              <EmptyDescription>
-                {filtered
-                  ? "请调整审批状态或判定来源，或清除筛选查看全部记录。"
-                  : "规则或模型作出审批决定后，记录将显示在这里。"}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <SectionEmpty
+            icon={ClipboardListIcon}
+            title={filtered ? "没有符合筛选条件的审批记录" : "暂无审批记录"}
+            description={
+              filtered
+                ? "请调整审批状态或判定来源，或清除筛选查看全部记录。"
+                : "规则或模型作出审批决定后，记录将显示在这里。"
+            }
+          />
         ) : null}
         {rows.length ? (
           <ApprovalTable rows={rows} busy={deciding} decide={decide} revision={revision} label="审批记录列表" />

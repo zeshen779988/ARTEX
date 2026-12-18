@@ -24,16 +24,36 @@ type StuckConfig struct {
 	FailSimilarity float64 // 上条的相似度阈值(0~1,bigram Dice 均值)
 	Cooldown       int     // 触发后 N 步(tool_result)内不再触发
 	MaxFires       int     // 每个检测器(=每条意图)最多触发次数
+	// NoProgressTrigger: 连续 N 步没有任何 fact/asset/finding 写回 → 语义空转。
+	// 与同签名判据互补:命令每条都不同、输出也各异，但信息没有沉淀，仍属空转。
+	NoProgressTrigger int
 }
 
 // DefaultStuckConfig 返回线上默认:同签名连续 12 次、或同工具连续失败 15 次且相似度
-// >0.8 判定"信息梯度为零";触发后冷却 10 步;每意图最多 3 次。
+// >0.8、或连续 12 步零写回判定"信息梯度为零";触发后冷却 10 步;每意图最多 3 次。
 func DefaultStuckConfig() StuckConfig {
 	return StuckConfig{
 		Window: 25, SigPrefix: 200,
 		SameSigTrigger: 12, FailTrigger: 15, FailSimilarity: 0.8,
-		Cooldown: 10, MaxFires: 3,
+		Cooldown: 10, MaxFires: 3, NoProgressTrigger: 12,
 	}
+}
+
+// writeResultTools are the tools whose successful call counts as real progress.
+// A write resets the no-progress window even when the outputs all look different.
+var writeResultTools = map[string]bool{
+	"record_fact":            true,
+	"confirm_fact":           true,
+	"insert_assets":          true,
+	"add_finding":            true,
+	"report_finding":         true,
+	"bind_finding_traffic":   true,
+	"record_attempt":         true,
+	"update_finding_report":  true,
+	"add_task_hint":          true,
+	"set_goals":              true,
+	"set_constraints":        true,
+	"add_intent":             true,
 }
 
 // 归一化规则(顺序敏感):时间戳 → 路径/URL → 长 hex → 长随机串 → 数字 → 空白折叠。
@@ -96,8 +116,8 @@ func bigramDice(a, b string) float64 {
 // StuckEvent 是一次停滞判定的结果。
 type StuckEvent struct {
 	Tool      string // 卡住的工具名
-	Kind      string // "same_signature" | "same_tool_failure"
-	Count     int    // 触发时的连续同质/连续失败次数
+	Kind      string // "same_signature" | "same_tool_failure" | "no_progress"
+	Count     int    // 触发时的连续同质/连续失败/零写回步数
 	Signature string // 命中的响应签名短码(哈希前 8 位)
 	N         int    // 本意图内第几次触发(1 起)
 }
@@ -119,6 +139,7 @@ type StuckDetector struct {
 	consecFail int          // 最新工具的连续失败次数
 	cooldown   int          // 剩余冷却步数(>0 期间不触发)
 	fires      int          // 已触发次数
+	semSteps   int          // 距上次成功写回经过的 tool_result 步数
 	pending    []string     // 待注入的干预消息(PreToolUse drain,FIFO)
 	// PivotHint 是触发时追加在干预消息后的类别化转向建议(chainskel.PivotHints
 	// 的产物,按意图 chain_tags 在检测器创建时一次性算好,整条意图不变)。
@@ -139,6 +160,13 @@ func (d *StuckDetector) Observe(tool, output string, isErr bool) *StuckEvent {
 		norm = string([]rune(norm)[:d.cfg.SigPrefix])
 	}
 	e := stuckEntry{tool: tool, sig: stuckSignature(tool, norm), norm: norm, isErr: isErr}
+	// 写回梯度:成功写回 fact/asset/finding/attempt 即视为真实进展，清零窗口；
+	// 其余每一步都累积。命令再花哨，只要没有信息沉淀，同样是语义空转。
+	if !isErr && writeResultTools[tool] {
+		d.semSteps = 0
+	} else {
+		d.semSteps++
+	}
 
 	if n := len(d.recent); n > 0 && d.recent[n-1].sig == e.sig {
 		d.consecSig++
@@ -172,6 +200,9 @@ func (d *StuckDetector) Observe(tool, output string, isErr bool) *StuckEvent {
 		ev = &StuckEvent{Tool: tool, Kind: "same_signature", Count: d.consecSig, Signature: shortStuckSig(e.sig)}
 	case d.consecFail >= d.cfg.FailTrigger && d.failSimilar():
 		ev = &StuckEvent{Tool: tool, Kind: "same_tool_failure", Count: d.consecFail, Signature: shortStuckSig(e.sig)}
+	case d.cfg.NoProgressTrigger > 0 && d.semSteps >= d.cfg.NoProgressTrigger:
+		ev = &StuckEvent{Tool: tool, Kind: "no_progress", Count: d.semSteps, Signature: "-"}
+		d.semSteps = 0
 	}
 	if ev == nil {
 		return nil
@@ -233,6 +264,12 @@ func StuckIntervention(ev StuckEvent) string {
 	what := "完全同质"
 	if ev.Kind == "same_tool_failure" {
 		what = "高度相似的连续失败"
+	}
+	if ev.Kind == "no_progress" {
+		return fmt.Sprintf("【停滞检测】最近 %d 步工具调用没有任何 fact/asset/finding/attempt 写回，信息没有沉淀（命令可以各不相同，但产出为零）。"+
+			"立即停止空转：要么把已看到的结论写回事实/资产/尝试台账，要么换维度（参数/信道/漏洞类/入口）；"+
+			"如果确实已探透，写一条事实标记榨干并请求转向。(本次工具调用未执行；这是本意图第 %d 次停滞提醒，提醒次数有限。)",
+			ev.Count, ev.N)
 	}
 	tool := ev.Tool
 	if tool == "" {

@@ -389,6 +389,9 @@ func ProbeEnc(ctx context.Context, shellURL, lang, keyB64 string) (*HTTPShell, P
 		info.Mail, info.Putenv = caps.mail, caps.putenv
 		s.SetFuncs(caps.funcs)
 		s.mailOK, s.putenvOK = caps.mail, caps.putenv
+		if p, ok := s.detectPHPPlatform(ctx); ok {
+			s.platform, info.Platform = p, p
+		}
 		if len(caps.funcs) == 0 {
 			info.DisableFunctions = true
 			s.disableFuncs = true

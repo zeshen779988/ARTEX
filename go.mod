@@ -60,3 +60,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+// Local patch: raise skill listing budget so all 261 installed skills keep
+// their descriptions in the Skill meta-tool prompt (upstream cap: 8000).
+replace github.com/Autumn-27/norma => ./third_party/norma

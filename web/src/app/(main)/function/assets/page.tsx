@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { PageHeader } from "@/components/page-header";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -64,25 +65,11 @@ import { safeHref } from "@/lib/safe-href";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const METHOD_COLOR: Record<string, string> = {
-  GET: "bg-emerald-100 text-emerald-700",
-  POST: "bg-blue-100 text-blue-700",
-  PUT: "bg-amber-100 text-amber-700",
-  PATCH: "bg-orange-100 text-orange-700",
-  DELETE: "bg-red-100 text-red-700",
-  HEAD: "bg-purple-100 text-purple-700",
-  OPTIONS: "bg-slate-100 text-slate-600",
-};
-
+// HTTP 方法徽章：中性软徽章，不上色（颜色=含义留给状态/严重度）。
 function MethodBadge({ method }: { method: string }) {
   const m = method.toUpperCase();
   return (
-    <span
-      className={cn(
-        "inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
-        METHOD_COLOR[m] ?? "bg-muted text-muted-foreground",
-      )}
-    >
+    <span className="inline-block rounded bg-muted px-1.5 py-0.5 font-mono font-medium text-muted-foreground text-xs leading-none">
       {m || "—"}
     </span>
   );
@@ -106,8 +93,10 @@ function HoneypotBadge({ score, evidence }: { score?: number; evidence?: string 
     <span
       title={`蜜罐评分 ${score.toFixed(2)}\n命中签名:\n${sigs}`}
       className={cn(
-        "inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-        high ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700",
+        "inline-block rounded px-1.5 py-0.5 font-semibold text-[11px] leading-none",
+        high
+          ? "bg-destructive/10 text-destructive dark:bg-destructive/5"
+          : "bg-warning/10 text-warning dark:bg-warning/5",
       )}
     >
       {high ? "蜜罐" : "疑似"}
@@ -116,14 +105,16 @@ function HoneypotBadge({ score, evidence }: { score?: number; evidence?: string 
 }
 
 function statusTone(code: number) {
-  if (code >= 500) return "text-red-500";
-  if (code >= 400) return "text-amber-500";
-  if (code >= 300) return "text-blue-500";
-  if (code >= 200) return "text-emerald-500";
+  if (code >= 500) return "text-destructive";
+  if (code >= 400) return "text-warning";
+  if (code >= 300) return "text-info";
+  if (code >= 200) return "text-success";
   return "text-muted-foreground";
 }
 
 const PAGE_SIZES = [25, 50, 100, 200];
+
+const SKELETON_ROW_KEYS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6"];
 
 const TABS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: "company", label: "企业", icon: BuildingIcon },
@@ -342,25 +333,27 @@ export default function AssetsPage() {
 
   return (
     <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">资产</h1>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-sm text-muted-foreground">
-            共 <span className="tabular-nums">{totalAssets}</span> 项资产
+      <PageHeader
+        title="资产"
+        stats={
+          <span>
+            共 <strong>{totalAssets}</strong> 项资产
           </span>
-          {selected.size > 0 && (
-            <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
-              <Trash2Icon className="size-3.5" /> 删除已选 ({selected.size})
+        }
+        actions={
+          <>
+            {selected.size > 0 && (
+              <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
+                <Trash2Icon className="size-3.5" /> 删除已选 ({selected.size})
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+              <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> 刷新
             </Button>
-          )}
-          <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
-            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> 刷新
-          </Button>
-          <CompanyDialog onSaved={refresh} />
-        </div>
-      </div>
+            <CompanyDialog onSaved={refresh} />
+          </>
+        }
+      />
 
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-4">
         <div className="overflow-x-auto overflow-y-hidden">
@@ -460,7 +453,7 @@ export default function AssetsPage() {
             onToggleAll={(ids) => toggleSelectAll(ids)}
           >
             {slice(tabData("root_domain")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+              <TableRow key={a.id} data-state={selected.has(a.id) ? "selected" : undefined}>
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
@@ -501,7 +494,7 @@ export default function AssetsPage() {
             onToggleAll={(ids) => toggleSelectAll(ids)}
           >
             {slice(tabData("ip")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+              <TableRow key={a.id} data-state={selected.has(a.id) ? "selected" : undefined}>
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
@@ -548,7 +541,7 @@ export default function AssetsPage() {
             onToggleAll={(ids) => toggleSelectAll(ids)}
           >
             {slice(tabData("subdomain")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+              <TableRow key={a.id} data-state={selected.has(a.id) ? "selected" : undefined}>
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
@@ -590,7 +583,7 @@ export default function AssetsPage() {
             onToggleAll={(ids) => toggleSelectAll(ids)}
           >
             {slice(tabData("app")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+              <TableRow key={a.id} data-state={selected.has(a.id) ? "selected" : undefined}>
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
@@ -641,7 +634,7 @@ export default function AssetsPage() {
                     href={href}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-blue-600 hover:underline dark:text-blue-400"
+                    className="text-primary underline-offset-4 hover:underline"
                   >
                     {a.domain || a.url}
                   </a>
@@ -650,12 +643,12 @@ export default function AssetsPage() {
                 domainCell = a.domain || a.url;
               }
               return (
-                <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+                <TableRow key={a.id} data-state={selected.has(a.id) ? "selected" : undefined}>
                   <TableCell className="w-8 pr-0">
                     <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                   </TableCell>
                   <TableCell className="text-xs">
-                    <Badge variant={isHttp ? "default" : "secondary"} className="font-mono text-[10px]">
+                    <Badge variant={isHttp ? "default" : "secondary"} className="font-mono text-[11px]">
                       {svc || "—"}
                     </Badge>
                   </TableCell>
@@ -731,7 +724,7 @@ export default function AssetsPage() {
             onToggleAll={(ids) => toggleSelectAll(ids)}
           >
             {slice(tabData("endpoint")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+              <TableRow key={a.id} data-state={selected.has(a.id) ? "selected" : undefined}>
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
@@ -900,12 +893,22 @@ function AssetCard({
           <TableBody>
             {childRows.length > 0 ? (
               childRows
-            ) : (
+            ) : loaded ? (
               <TableRow>
                 <TableCell colSpan={cols.length} className="py-12 text-center text-sm text-muted-foreground">
-                  {loaded ? "暂无数据。" : "加载中…"}
+                  暂无数据。
                 </TableCell>
               </TableRow>
+            ) : (
+              SKELETON_ROW_KEYS.map((key) => (
+                <TableRow key={key}>
+                  {cols.map((c, j) => (
+                    <TableCell key={c + j}>
+                      <div className="h-4 animate-pulse rounded-md bg-muted" />
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))
             )}
           </TableBody>
         </Table>
@@ -966,7 +969,7 @@ function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
   return (
     <div className="flex flex-wrap gap-1">
       {clean.map((s, i) => (
-        <Badge key={i} variant="outline" className={cn("text-[10px]", mono && "font-mono")}>
+        <Badge key={i} variant="outline" className={cn("text-[11px]", mono && "font-mono")}>
           {s}
         </Badge>
       ))}

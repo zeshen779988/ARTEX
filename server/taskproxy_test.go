@@ -91,7 +91,7 @@ func managedPortRegistered(port int) bool {
 func TestTaskProxyLifecycle(t *testing.T) {
 	port := freePort(t)
 	lister := &fakeTunnelLister{}
-	m := newTaskProxyManager(t.TempDir(), lister, func() string { return "http://127.0.0.1:9000" }, port, port)
+	m := newTaskProxyManager(t.TempDir(), lister, func() string { return "http://127.0.0.1:9000" }, port, port, nil)
 	ctx := context.Background()
 
 	addr, ca := m.ForTask(ctx, 42)

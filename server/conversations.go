@@ -567,6 +567,37 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 		}
 	}
+	// Same first-turn sealing for CVE 场景研判 (cve_assessments pipeline).
+	if c.AgentKey == db.CVEAnalystAgentKey {
+		finishStatus, finishReason = "failed", "研判未能启动"
+		as, err := s.m.pg.CVEAssessmentForConversation(context.Background(), c.ID)
+		if err != nil {
+			log.Printf("[conv %d] load cve assessment: %v", c.ID, err)
+			if err := s.m.pg.FailPendingCVEAssessmentForConversation(c.ID, "研判状态读取失败，请重新发起"); err != nil {
+				log.Printf("[conv %d] seal cve assessment: %v", c.ID, err)
+			}
+			return
+		}
+		if as != nil && as.Status == "pending" {
+			defer func() {
+				if ctx.Err() != nil {
+					finishStatus, finishReason = "stopped", "研判已停止或服务已关闭"
+				}
+				s.finishCVEAssessment(as.ID, finishStatus, finishReason)
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			started, err := s.m.pg.StartCVEAssessment(ctx, as.ID)
+			if err != nil {
+				finishReason = err.Error()
+				return
+			}
+			if !started {
+				return
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return
 	}

@@ -221,6 +221,7 @@ func randomGateToken(n int) (string, error) {
 func loadOrCreateGateKey(keyDir string) ([]byte, error) {
 	path := filepath.Join(keyDir, gateKeyFilename)
 	if data, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
+		secureKeyFilePermissions(path)
 		return []byte(strings.TrimSpace(string(data))), nil
 	}
 	buf := make([]byte, 32)
@@ -234,6 +235,7 @@ func loadOrCreateGateKey(keyDir string) ([]byte, error) {
 	if err := os.WriteFile(path, buf, 0o600); err != nil {
 		return nil, fmt.Errorf("write gate key: %w", err)
 	}
+	secureKeyFilePermissions(path)
 	log.Printf("[gate] 新 gate key 已写入 %s", path)
 	return buf, nil
 }
@@ -247,7 +249,8 @@ func (g *Gate) wrap(next http.Handler) http.Handler {
 		// /s/ 是受管暂存下载面(F13):目标机器用 curl/wget 拉文件,既没有门控
 		// cookie 也没有 JWT——安全靠 24 字节随机 token 路径 + 每 token 限速 +
 		// 一致性 404(stage.Manager.Download)。必须在门控【之前】豁免。
-		if strings.HasPrefix(r.URL.Path, "/s/") {
+		// /o/ 同理:OAST 带外回调(token 路径、一致性 404、命中只入库不外泄)。
+		if strings.HasPrefix(r.URL.Path, "/s/") || strings.HasPrefix(r.URL.Path, "/o/") {
 			next.ServeHTTP(w, r)
 			return
 		}

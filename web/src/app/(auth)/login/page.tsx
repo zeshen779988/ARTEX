@@ -88,22 +88,26 @@ export default function LoginPage() {
 
   return (
     <div className="flex h-dvh">
-      {/* Left panel */}
-      <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
+      {/* Left panel —— 固定深色品牌门面，不随主题/预设变化（规范文档化例外） */}
+      <div className="hidden flex-col items-center justify-center bg-[oklch(0.19_0.015_258)] p-12 text-center lg:flex lg:w-1/3">
         <div className="relative flex items-center justify-center">
-          <div className="absolute size-80 rounded-full border border-primary-foreground/10" />
-          <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
-          <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
+          <div className="absolute size-80 bg-[radial-gradient(circle_at_center,oklch(0.8_0.12_198/0.12),transparent_70%)]" />
+          <div className="absolute size-80 rounded-full border border-[oklch(0.8_0.12_198/0.12)]" />
+          <div className="absolute size-60 rounded-full border border-[oklch(0.8_0.12_198/0.18)]" />
+          <div className="absolute size-40 rounded-full border border-[oklch(0.8_0.12_198/0.25)]" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/logo.png" alt="ARTEX" width={160} height={160} className="relative brightness-0 invert" />
         </div>
+        <p className="mt-10 font-mono text-[oklch(0.8_0.12_198/0.6)] text-xs uppercase tracking-[0.3em]">
+          {"ARTEX // MISSION CONTROL"}
+        </p>
       </div>
 
       {/* Right panel */}
       <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
+        <div className="w-full max-w-sm space-y-10 py-24 lg:py-32">
           <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">登录</h2>
+            <h2 className="font-semibold text-2xl tracking-tight">登录</h2>
             <p className="mx-auto max-w-xl text-muted-foreground">欢迎回来，请输入密码以继续使用 ARTEX</p>
           </div>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -141,8 +145,13 @@ export default function LoginPage() {
                 </button>
               </Label>
             </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
+            {error && (
+              <p className="flex items-center gap-1.5 text-destructive text-sm">
+                <AlertTriangle className="size-4 shrink-0" />
+                {error}
+              </p>
+            )}
+            <Button type="submit" className="h-10 w-full" disabled={loading || !password || !agreed}>
               {loading ? "登录中..." : "登录"}
             </Button>
           </form>
@@ -152,7 +161,7 @@ export default function LoginPage() {
       <Dialog open={termsOpen} onOpenChange={setTermsOpen}>
         <DialogContent className="gap-0 p-0 sm:max-w-2xl">
           <DialogHeader className="flex-row items-center gap-3 border-b px-6 py-4">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground">
               <ShieldCheck className="size-5" />
             </div>
             <div className="space-y-0.5">
@@ -179,7 +188,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground">
                   1
                 </span>
                 第一条 · 定义与开源许可
@@ -193,7 +202,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground">
                   2
                 </span>
                 第二条 · 授权使用范围
@@ -224,7 +233,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground">
                   4
                 </span>
                 第四条 · 知识产权
@@ -237,7 +246,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground">
                   5
                 </span>
                 第五条 · 数据与隐私
@@ -249,7 +258,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground">
                   6
                 </span>
                 第六条 · 合规与法律责任
@@ -265,7 +274,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground">
                   7
                 </span>
                 第七条 · 免责声明与责任限制
@@ -278,7 +287,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground">
                   8
                 </span>
                 第八条 · 条款变更与最终解释

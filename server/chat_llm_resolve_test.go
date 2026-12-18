@@ -16,12 +16,44 @@ func TestChatUnavailableReasonDistinguishesStates(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
-	defer m.Close()
+	// t.Cleanup (not defer): the snapshot/restore cleanup below needs the DB
+	// still open, and cleanups run LIFO after the test returns.
+	t.Cleanup(func() { m.Close() })
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
 
-	// Start from a clean profile table; other tests in the shared DB may have left rows.
+	// Start from a clean profile table; other tests in the shared DB may have left
+	// rows. When the DSN points at a live DB this wipes the operator's real
+	// configuration, so snapshot every profile (keys included) plus the active
+	// flag first and restore it after the test — registration order matters:
+	// t.Cleanup is LIFO, so this restore runs AFTER the per-test deletes above.
 	existing, _ := m.pg.ListProfiles()
+	type profSnap struct {
+		p      *db.LLMProfile
+		active bool
+	}
+	var snaps []profSnap
+	for _, p := range existing {
+		full, err := m.pg.ProfileByID(p.ID)
+		if err != nil || full == nil {
+			continue
+		}
+		snaps = append(snaps, profSnap{p: full, active: p.IsDefault})
+	}
+	t.Cleanup(func() {
+		for _, s := range snaps {
+			cp := *s.p
+			cp.ID = 0 // re-insert; the original ids were deleted by the clean below
+			id, err := m.pg.SaveProfile(&cp)
+			if err != nil {
+				t.Logf("restore LLM profile %q: %v", cp.Name, err)
+				continue
+			}
+			if s.active {
+				_ = m.pg.SetActiveProfile(id)
+			}
+		}
+	})
 	for _, p := range existing {
 		if p.IsDefault {
 			// The active profile cannot be deleted directly; clear the flag first.
@@ -66,7 +98,7 @@ func TestResolveChatAgentHonoursConversationProfile(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
 

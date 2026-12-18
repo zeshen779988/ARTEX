@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -90,9 +91,13 @@ type ToolSet struct {
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
 	ownerNode int64
-	GoalMet   bool
-	Reason    string
-	writes    WriteCounts
+	// intentAssets are the asset ids the current worker intent targets. Used by
+	// record_attempt to default asset_id and by the worker prompt's ledger
+	// prefetch. Empty outside a worker run.
+	intentAssets []int64
+	GoalMet      bool
+	Reason       string
+	writes       WriteCounts
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -103,6 +108,10 @@ type ToolSet struct {
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
+	// httpProxy/httpCA are the recording MITM endpoint and its CA bundle for the
+	// http_request/diff_probe tools. Empty = direct with system roots.
+	httpProxy string
+	httpCA    string
 	// notify, if set, wakes the task's planner after a graph change that should be
 	// re-planned promptly (currently: a new hint). nil = no wake (the hint is still
 	// stored and read on the next round triggered by other events). debounced.
@@ -232,10 +241,24 @@ func (t *ToolSet) AddHintTool() actool.CoreTool            { return t.addHint() 
 // SetEnrich wires the async enrichment engine (DNS/HTTP auto-completion).
 func (t *ToolSet) SetEnrich(e EnrichTrigger) { t.enrich = e }
 
+// SetHTTPProxy points the raw HTTP tools at the recording proxy and its CA so
+// requests are captured and MITM certificates validate normally.
+func (t *ToolSet) SetHTTPProxy(proxy, caCert string) {
+	t.httpProxy = proxy
+	t.httpCA = caCert
+}
+
 // SetOwnerNode sets the exploration node that writes anchor to (worker: its
 // intent node; planner/main: the begin root). Assets created/referenced while
 // ownerNode is set are anchored to it as lineage (not visibility).
 func (t *ToolSet) SetOwnerNode(id int64) { t.ownerNode = id }
+
+// SetIntentAssets records the asset ids the current intent targets so
+// record_attempt can default its asset_id and the worker prompt can prefetch
+// the relevant attempt ledger.
+func (t *ToolSet) SetIntentAssets(ids []int64) {
+	t.intentAssets = append([]int64(nil), ids...)
+}
 
 // anchorOwner records a lineage edge from this run's owner node to an asset
 // (no-op if unset). Provenance only — the asset graph is global and shared, so
@@ -1587,6 +1610,21 @@ func isNegativeConclusion(text string) bool {
 // factDowngradeNote 阴性结论被自动降级时在工具返回里告知模型的话术。
 const factDowngradeNote = "阴性结论已标 inferred（不可直接当铁案事实）；用成熟工具/直接证据复核后可调 confirm_fact 升级为 confirmed。"
 
+// fingerprintProductRe 从事实文本里识别「产品 + 版本」指纹。命中说明 worker
+// 刚拿到可用于公开漏洞比对的素材 —— 提示它立刻 lookup_cve（提示词里的同类
+// 文字常被忽略，随工具返回的 note 才是必然被模型看到的位置）。
+var fingerprintProductRe = regexp.MustCompile(`(?i)\b(nginx|apache|httpd|tomcat|weblogic|spring(?:[ _-]?boot|[ _-]?framework)?|struts2?|shiro|fastjson|thinkphp|log4j|jenkins|gitlab|confluence|jira|redis|mysql|postgres(?:ql)?|openssh|exchange|citrix|fortios|vcenter|zabbix|grafana|elasticsearch|kubernetes|docker|wordpress)\b\s*[/\-]?\s*v?(\d+(?:\.\d+){1,3})`)
+
+// fingerprintHint returns a note suggesting lookup_cve when the fact text carries
+// a product/version fingerprint, or "" otherwise.
+func fingerprintHint(text string) string {
+	m := fingerprintProductRe.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	return fmt.Sprintf("检测到指纹「%s %s」：若本任务可用 lookup_cve，建议立即按 product=%s version=%s 查该版本的公开漏洞；结果只是假设清单，须实际触发并拿到证据后才能 report_finding。", m[1], m[2], m[1], m[2])
+}
+
 // recordOneFact 写一条 fact 节点并连到意图（intent→yields→fact）。defaultIntent 为
 // 批量时的默认意图（本条未给 intent_id 时用）。note 非空时是要随工具返回告知模型的
 // 提示（目前只有阴性结论被自动降级 inferred 这一种）。
@@ -1628,6 +1666,13 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, string
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
 	t.writes.Facts++
+	if hint := fingerprintHint(it.Summary + "\n" + it.Detail); hint != "" {
+		if note != "" {
+			note += "；" + hint
+		} else {
+			note = hint
+		}
+	}
 	return id, note, nil
 }
 

@@ -1,0 +1,28 @@
+name: capability-bench
+
+# Offline capability regression gate: proves the benchmark lab is really
+# vulnerable and that the perception/verification primitives (OAST callbacks,
+# traffic replay, surface extraction, attempt ledger, stuck detection) still
+# work. Seconds to run, no LLM or database required.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  offline-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          cache: true
+      - name: vet capability packages
+        run: go vet ./bench/... ./oast ./traffic ./agent ./evidence
+      - name: offline capability gate
+        run: go test ./bench ./oast ./traffic ./agent ./evidence -count=1
+      - name: skill module tests (compact listing + search)
+        working-directory: third_party/norma
+        run: go test ./skill -count=1

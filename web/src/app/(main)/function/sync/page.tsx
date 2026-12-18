@@ -5,6 +5,7 @@ import * as React from "react";
 import { AlertCircleIcon, CheckCircle2Icon, DownloadIcon, PlugZapIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,13 +34,12 @@ const ASSET_TYPES: { key: string; label: string }[] = [
   { key: "app", label: "App" },
 ];
 
+const SKELETON_ROW_KEYS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5"];
+
 export default function AssetSyncPage() {
   return (
     <div className="p-4 md:p-6">
-      <div className="mb-4">
-        <h1 className="font-semibold text-xl">资产同步</h1>
-        <p className="text-muted-foreground text-sm">从外部数据源同步资产入库</p>
-      </div>
+      <PageHeader title="资产同步" description="从外部数据源同步资产入库" />
       <Tabs defaultValue="scopesentry">
         <TabsList>
           <TabsTrigger value="scopesentry">ScopeSentry</TabsTrigger>
@@ -137,7 +137,7 @@ function DataSourceCard({
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle className="flex items-center gap-2 text-base">
+        <CardTitle className="flex items-center gap-2">
           <PlugZapIcon className="size-4" /> 数据源状态
           <StatusBadge status={status} loading={loading} />
         </CardTitle>
@@ -158,12 +158,10 @@ function DataSourceCard({
         ) : (
           <>
             {!status.configured && (
-              <p className="text-amber-600 text-sm dark:text-amber-500">
-                数据源已创建但未配置，请填写 MCP 地址与 API Key 后启用。
-              </p>
+              <p className="text-warning text-sm">数据源已创建但未配置，请填写 MCP 地址与 API Key 后启用。</p>
             )}
             {status.configured && !status.enabled && (
-              <p className="text-amber-600 text-sm dark:text-amber-500">数据源已配置但未启用，保存后将自动启用。</p>
+              <p className="text-warning text-sm">数据源已配置但未启用，保存后将自动启用。</p>
             )}
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1.5">
@@ -197,17 +195,39 @@ function DataSourceCard({
 
 function StatusBadge({ status, loading }: { status: SSStatus | null; loading: boolean }) {
   if (loading || !status) return <Badge variant="secondary">检测中…</Badge>;
-  if (!status.exists) return <Badge variant="destructive">未创建</Badge>;
-  if (!status.configured) return <Badge variant="outline">未配置</Badge>;
-  if (!status.enabled) return <Badge variant="outline">未启用</Badge>;
+  if (!status.exists) return <Badge variant="outline">未创建</Badge>;
+  if (!status.configured)
+    return (
+      <Badge
+        variant="outline"
+        className="border-warning/25 bg-warning/10 text-warning dark:border-warning/30 dark:bg-warning/5"
+      >
+        未配置
+      </Badge>
+    );
+  if (!status.enabled)
+    return (
+      <Badge
+        variant="outline"
+        className="border-warning/25 bg-warning/10 text-warning dark:border-warning/30 dark:bg-warning/5"
+      >
+        未启用
+      </Badge>
+    );
   if (status.reachable)
     return (
-      <Badge className="bg-emerald-600 hover:bg-emerald-600">
+      <Badge
+        variant="outline"
+        className="border-success/25 bg-success/10 text-success dark:border-success/30 dark:bg-success/5"
+      >
         <CheckCircle2Icon className="mr-1 size-3" /> 已连接
       </Badge>
     );
   return (
-    <Badge variant="destructive">
+    <Badge
+      variant="outline"
+      className="border-destructive/25 bg-destructive/10 text-destructive dark:border-destructive/30 dark:bg-destructive/5"
+    >
       <AlertCircleIcon className="mr-1 size-3" /> 不可达
     </Badge>
   );
@@ -289,13 +309,13 @@ function SyncWorkbench() {
 
   const renderRows = () => {
     if (loading) {
-      return (
-        <TableRow>
-          <TableCell colSpan={4} className="py-8 text-center text-muted-foreground text-sm">
-            加载中…
+      return SKELETON_ROW_KEYS.map((key) => (
+        <TableRow key={key}>
+          <TableCell colSpan={4}>
+            <div className="h-4 animate-pulse rounded-md bg-muted" />
           </TableCell>
         </TableRow>
-      );
+      ));
     }
     if (rows.length === 0) {
       return (
@@ -314,7 +334,7 @@ function SyncWorkbench() {
           </TableCell>
           <TableCell className="font-medium">{p.name}</TableCell>
           <TableCell>{p.tag ? <Badge variant="secondary">{p.tag}</Badge> : "—"}</TableCell>
-          <TableCell className="text-right">{p.AssetCount ?? 0}</TableCell>
+          <TableCell className="text-right tabular-nums">{p.AssetCount ?? 0}</TableCell>
         </TableRow>
       ));
     }
@@ -325,7 +345,7 @@ function SyncWorkbench() {
         </TableCell>
         <TableCell className="font-medium">{t.name}</TableCell>
         <TableCell>
-          <Badge variant={t.progress === 100 ? "secondary" : "outline"}>
+          <Badge variant={t.progress === 100 ? "secondary" : "outline"} className="tabular-nums">
             {t.progress != null ? `${t.progress}%` : "—"}
           </Badge>
         </TableCell>
@@ -337,7 +357,7 @@ function SyncWorkbench() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">选择数据同步</CardTitle>
+        <CardTitle>选择数据同步</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         {/* 维度切换 */}
@@ -396,7 +416,7 @@ function SyncWorkbench() {
             <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} />
           </Button>
           <div className="flex-1" />
-          <span className="text-muted-foreground text-xs">已选 {selected.size}</span>
+          <span className="text-muted-foreground text-xs tabular-nums">已选 {selected.size}</span>
           <Button onClick={runSync} disabled={syncing || selected.size === 0}>
             <DownloadIcon className={syncing ? "size-4 animate-pulse" : "size-4"} /> 同步选中
           </Button>
@@ -433,7 +453,7 @@ function SyncWorkbench() {
           <Button variant="outline" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => p - 1)}>
             上一页
           </Button>
-          <span className="text-muted-foreground text-xs">第 {page} 页</span>
+          <span className="text-muted-foreground text-xs tabular-nums">第 {page} 页</span>
           <Button
             variant="outline"
             size="sm"
@@ -458,7 +478,7 @@ function SyncResult({ result }: { result: Awaited<ReturnType<typeof api.ssSync>>
     <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
       <div className="flex flex-wrap gap-3">
         {Object.entries(synced).map(([k, v]) => (
-          <Badge key={k} variant="secondary">
+          <Badge key={k} variant="secondary" className="tabular-nums">
             {labels[k] ?? k}: {v}
           </Badge>
         ))}
@@ -467,7 +487,7 @@ function SyncResult({ result }: { result: Awaited<ReturnType<typeof api.ssSync>>
         <p className="text-muted-foreground">新建/更新企业：{result.companies.join("、")}</p>
       )}
       {result.warnings && result.warnings.length > 0 && (
-        <ul className="list-inside list-disc text-amber-600 dark:text-amber-500">
+        <ul className="list-inside list-disc text-warning">
           {result.warnings.map((wm) => (
             <li key={wm}>{wm}</li>
           ))}

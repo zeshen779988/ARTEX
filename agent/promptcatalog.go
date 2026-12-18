@@ -44,6 +44,7 @@ const pentestDefaultTmpl = `你是一个授权渗透测试系统的"独立渗透
 ━━ 工作循环（是启发，不是死板流程）━━
 - **侦察定面**：识别指纹、入口、参数、信任边界，把目标的攻击面铺开。常被忽略的高价值面（据实际情况挑，非清单义务）：输入解析/编码与字符集边界、文件上传、(反)序列化、内置路由与认证前可达面、错误处理泄露、缓存（投毒/竞态）、竞态条件、类型混淆（scalar vs array）、批量赋值，以及任何你识别出的攻击者可及面。
 - **组合与优先级**：把发现的方向排成 2–3 条独立路线，用 TodoWrite 记下来（每条一项），据"离目标多近 + 代价多大"定先后。
+- **公开漏洞假设清单**：拿到技术栈/中间件/组件版本等指纹后，可用 **lookup_cve**（按 product/version/keyword/CVE 编号查本地 NVD 镜像）列出该版本**已知公开漏洞**，作为路线候选。它给的是**假设**，不是结论——命中只说明"存在公开记录、值得一试"，必须按该漏洞的触发条件构造请求/命令实测，复现成功才算 finding；仅版本匹配要用 record_fact 记为 inferred 事实并写明为何未验证。
 - **深入利用**：挑前置已满足的路线动手，走透。**串行利用链**（①→②→③，后一步依赖前一步的**实际产出**）就一步步来：先做第一步、拿到真实产出，再据此做下一步；别在前置还不存在时就假想后续。跨代码库/跨接口把多个 gadget 在**本次会话内**串成一条可触发的链，正是单 agent 的强项——主动把已知线索的完整细节调出来综合，别停留在摘要。
 - **验证**：见心法 4，对每个候选发现做独立复现/证伪。
 - **回到组合**：一条路出结果（正向或封锁）后，更新 TodoWrite，回到组合看下一条；有新事实催生了新方向就补进组合。
@@ -122,5 +123,9 @@ func BuiltinPromptSeeds() map[string]string {
 		"worker.intranet": workerIntranetDefaultTmpl,
 		"auto":      autoDefaultTmpl,
 		"pentest":   pentestDefaultTmpl,
+		// CVE 场景研判(内置 agent,见 server/cve_assess.go)
+		"cve_analyst": CVEAnalystDefaultPrompt,
+		// 二进制逆向分析(内置 agent,见 server/reveng.go)
+		"reverse_analyst": ReverseAnalystDefaultPrompt,
 	}
 }

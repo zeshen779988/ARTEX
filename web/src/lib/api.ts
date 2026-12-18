@@ -7,7 +7,6 @@ import { auth } from "@/lib/auth";
 import { refreshAccessToken } from "@/lib/auth-refresh";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
-import { mockHandle } from "@/lib/mock/handler";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -30,6 +29,10 @@ import type {
   CoverageAssetRefs,
   CoverageGraphData,
   Credential,
+  CVEAssessment,
+  CVEEntry,
+  CVEListResult,
+  CVESettings,
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
@@ -46,6 +49,10 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  ICPQueryResult,
+  ICPSettings,
+  ICPSyncDomainInput,
+  ICPSyncResult,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -68,6 +75,8 @@ import type {
   PendingScopeRow,
   PromptVar,
   PromptVersion,
+  RevEngAgent,
+  ReverseSession,
   SessionExecResult,
   SessionFsEntry,
   SessionReadResult,
@@ -77,6 +86,7 @@ import type {
   ShellSession,
   SkillCall,
   SkillItem,
+  SquadMessage,
   SSProject,
   SSTask,
   Stats,
@@ -101,16 +111,23 @@ import type {
   TrafficEvidenceRole,
   TrafficHost,
   TrafficResp,
+  ERResponse,
+  AttackEvent,
   TunnelInfo,
   UpdateCheck,
   UsageStats,
+  WebshellPayload,
+  WebshellPayloadSpec,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
 
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
+  const t = localStorage.getItem("artex_token");
+  if (t) return t;
+  // 免登录模式：后端 ARTEX_NO_AUTH 已放行，给占位值避免触发 401 刷新链。
+  return process.env.NEXT_PUBLIC_NO_AUTH === "1" ? "no-auth" : null;
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -118,7 +135,10 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function httpInner<T>(path: string, init: RequestInit | undefined, retried: boolean): Promise<T> {
-  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+  // Dynamic import keeps the mock fixtures (handler + ~140KB demo data, incl.
+  // demo credentials) out of the production bundle. MOCK is a build-time false
+  // constant, but Turbopack did not DCE the static import chain.
+  if (MOCK) return (await import("@/lib/mock/handler")).mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
   const token = getToken();
   const r = await fetch(`/api${path}`, {
     ...init,
@@ -318,6 +338,7 @@ export const api = {
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
+  addTaskHint: (id: string, text: string) => post<{ ok: boolean; result: string }>(`/tasks/${id}/hints`, { text }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
     const query = new URLSearchParams();
     query.set("page", String(input?.page ?? 1));
@@ -525,6 +546,14 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ delete_assets: deleteAssets }),
     }),
+
+  // ---- 公司资产 · ICP 查询 ----
+  icpSettings: () => get<ICPSettings>("/company/icp/settings"),
+  saveICPSettings: (input: { apihz_id?: string; apihz_key?: string }) =>
+    put<ICPSettings>("/company/icp/settings", input),
+  icpQuery: (query: string) => post<ICPQueryResult>("/company/icp/query", { query }),
+  icpSync: (input: { company_name: string; icp: string; domains: ICPSyncDomainInput[] }) =>
+    post<ICPSyncResult>("/company/icp/sync", input),
 
   // ---- exploration (per task) ----
   frontier: (task?: string) => get<TaskNode[]>(`/exploration/frontier${tq(task)}`).then(arr),
@@ -752,12 +781,41 @@ export const api = {
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
+  // ---- emergency response (应急响应攻击大屏) ----
+  emergencyResponse: () => get<ERResponse>(`/emergency/response`),
+  emergencyNote: (key: string, note: string, kind: "block" | "note" = "note") =>
+    post<{ ok: boolean }>(`/emergency/note`, { key, note, kind }),
+  emergencyAction: (action: "pause_task" | "resume_task" | "block_source", payload: { task_id?: string; source?: string; note?: string }) =>
+    post<{ ok: boolean }>(`/emergency/action`, { action, ...payload }),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),
 
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
+  // 全局背景壁纸:multipart 上传(system 配置页);GET 图片直接走 /api/settings/background。
+  backgroundUpload: async (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const token = getToken();
+    const r = await fetch("/api/settings/background", {
+      method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: fd,
+    });
+    if (!r.ok) {
+      let msg = `上传失败: ${r.status}`;
+      try {
+        const payload = (await r.json()) as { error?: string };
+        if (payload.error?.trim()) msg = payload.error.trim();
+      } catch {
+        // keep the status-based message
+      }
+      throw new Error(msg);
+    }
+    return (await r.json()) as { background_url: string; bytes: number; content_type: string; name: string };
+  },
+  backgroundDelete: () => del<{ ok: boolean; removed: number }>("/settings/background"),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
     web_search_backend?: string;
@@ -765,6 +823,21 @@ export const api = {
     brave_search_api_key?: string;
     tavily_search_api_key?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
+  // VPN 出口代理连通性测试：经该代理请求一次公网 IP 回显，返回看到的出口 IP。
+  // VPN 出口代理连通性测试：经该代理请求一次公网 IP 回显，返回出口 IP、耗时，
+  // 以及直连基线（ip_changed=false 说明代理没真正生效）。
+  testEgressIP: (proxy: string) =>
+    post<{
+      ok: boolean;
+      proxy?: string;
+      ip?: string;
+      direct?: boolean;
+      direct_ip?: string;
+      ip_changed?: boolean;
+      latency_ms?: number;
+      via?: string;
+      error?: string;
+    }>(`/settings/vpn-egress/test`, { proxy }),
   report: async (task?: string) => {
     if (MOCK) return mockReport(task);
     const token = getToken();
@@ -775,7 +848,10 @@ export const api = {
     return r.text();
   },
   chatMentions: (kind: string, query: string, signal?: AbortSignal, cursor = "") =>
-    http<{ items: ChatMention[]; next_cursor?: string }>(`/chat/mentions?${new URLSearchParams({ kind, q: query, cursor })}`, { signal }),
+    http<{ items: ChatMention[]; next_cursor?: string }>(
+      `/chat/mentions?${new URLSearchParams({ kind, q: query, cursor })}`,
+      { signal },
+    ),
   chat: (message: string, task?: string, attachments?: ChatAttachment[], seg?: number) =>
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg }),
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
@@ -1000,6 +1076,141 @@ export const api = {
     post<{ output: string; is_error: boolean }>("/tools/custom/test", body),
   detectPython: () => post<{ python_interpreter: string }>("/settings/python/detect", {}),
 
+  // ---- CVE 公开漏洞库（Agent 配置 → CVE 漏洞库）----
+  cveList: (
+    params: { q?: string; product?: string; severity?: string; sort?: string; offset?: number; size?: number } = {},
+  ) => {
+    const p = new URLSearchParams();
+    if (params.q?.trim()) p.set("q", params.q.trim());
+    if (params.product?.trim()) p.set("product", params.product.trim());
+    if (params.severity && params.severity !== "all") p.set("severity", params.severity);
+    if (params.sort) p.set("sort", params.sort);
+    if (params.offset) p.set("offset", String(params.offset));
+    if (params.size) p.set("size", String(params.size));
+    const qs = p.toString();
+    return get<CVEListResult>(`/cve${qs ? `?${qs}` : ""}`).then((r) => ({
+      entries: arr(r.entries),
+      total: r.total ?? 0,
+      mirror_total: r.mirror_total ?? 0,
+    }));
+  },
+  cveGet: (id: string) => get<CVEEntry>(`/cve/${encodeURIComponent(id)}`),
+  cveDelete: (id: string) => del<{ deleted: number }>(`/cve/${encodeURIComponent(id)}`),
+  cveImport: (body: {
+    cve_ids?: string[];
+    product?: string;
+    version?: string;
+    keyword?: string;
+    severity?: string;
+    max_results?: number;
+    published_from?: string;
+    published_to?: string;
+    latest?: boolean;
+    days?: number;
+  }) => post<{ imported: number; mirror_total: number }>("/cve/import", body),
+  cveSettings: () => get<CVESettings>("/cve/settings"),
+  cveSaveSettings: (nvd_api_key: string) => post<CVESettings>("/cve/settings", { nvd_api_key }),
+
+  // ---- CVE 场景研判 ----
+  cveAssessments: (cve_id = "", size = 50) => {
+    const p = new URLSearchParams();
+    if (cve_id.trim()) p.set("cve_id", cve_id.trim());
+    if (size) p.set("size", String(size));
+    const qs = p.toString();
+    return get<{ assessments: CVEAssessment[] }>(`/cve/assessments${qs ? `?${qs}` : ""}`).then((r) =>
+      arr(r.assessments),
+    );
+  },
+  cveAssessment: (id: number) => get<CVEAssessment>(`/cve/assessments/${id}`),
+  createCVEAssessment: (body: { cve_id: string; target?: string; request?: string }) =>
+    post<{ assessment: CVEAssessment; created: boolean }>("/cve/assessments", body),
+
+  // ---- 逆向管理 ----
+  reverseSessions: () => get<{ sessions: ReverseSession[] }>("/reverse/sessions").then((r) => arr(r.sessions)),
+  // 上传二进制（multipart，字段 file）。512MB 由后端 MaxBytesReader 兜底。
+  reverseUpload: async (file: File) => {
+    if (MOCK) {
+      return {
+        id: 1,
+        file_name: file.name,
+        file_size: file.size,
+        sha256: "mock",
+        file_type: "PE32+ · x86-64",
+        conversation_id: null,
+        created_at: new Date().toISOString(),
+      } satisfies ReverseSession;
+    }
+    const fd = new FormData();
+    fd.append("file", file);
+    const token = getToken();
+    const r = await fetch("/api/reverse/upload", {
+      method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: fd,
+    });
+    if (!r.ok) {
+      let msg = `上传失败: ${r.status}`;
+      try {
+        const payload = (await r.json()) as { error?: string };
+        if (payload.error?.trim()) msg = payload.error.trim();
+      } catch {
+        // keep the status-based message
+      }
+      throw new Error(msg);
+    }
+    return r.json() as Promise<ReverseSession>;
+  },
+  reverseHex: (id: number, offset = 0, length = 8192) =>
+    get<{ id: number; offset: number; size: number; length: number; data: string }>(
+      `/reverse/sessions/${id}/hex?offset=${offset}&length=${length}`,
+    ),
+  reverseChat: (id: number) =>
+    post<{ session: ReverseSession; conversation: Conversation; created: boolean }>(`/reverse/sessions/${id}/chat`, {}),
+  reverseDelete: (id: number) => del<{ deleted: number }>(`/reverse/sessions/${id}`),
+
+  // ---- 逆向 Agent 小队（外部 CLI Agent） ----
+  revengAgents: () => get<{ agents: RevEngAgent[] }>("/reveng/agents").then((r) => arr(r.agents)),
+  updateRevengAgent: (
+    key: string,
+    patch: Partial<
+      Pick<
+        RevEngAgent,
+        "name" | "description" | "invoke_command" | "check_command" | "probe_prompt" | "match_pattern" | "enabled"
+      >
+    >,
+  ) => put<RevEngAgent>(`/reveng/agents/${encodeURIComponent(key)}`, patch),
+  detectRevengAgent: (key: string) => post<RevEngAgent>(`/reveng/agents/${encodeURIComponent(key)}/detect`, {}),
+  // 测试连接：原样执行检测命令，返回输出与耗时。
+  checkRevengAgent: (key: string) =>
+    post<{ ok: boolean; output: string; latency_ms: number; error?: string }>(
+      `/reveng/agents/${encodeURIComponent(key)}/check`,
+      {},
+    ),
+  // 匹配验证：发探针提示词，输出命中匹配规则才算通过。
+  verifyRevengAgent: (key: string) =>
+    post<{ ok: boolean; matched: boolean; output: string; latency_ms: number; error?: string }>(
+      `/reveng/agents/${encodeURIComponent(key)}/verify`,
+      {},
+    ),
+  setRevengPrimary: (key: string) => post<RevEngAgent>(`/reveng/agents/${encodeURIComponent(key)}/primary`, {}),
+  squadMessages: (since = 0, ts = 0) =>
+    get<{ messages: SquadMessage[]; running: boolean; server_time: number }>(
+      `/reveng/squad/messages?since=${since}&ts=${ts}`,
+    ).then((r) => ({
+      messages: arr(r.messages),
+      running: r.running,
+      serverTime: r.server_time ?? 0,
+    })),
+  sendSquadMessage: (body: {
+    message: string;
+    agent_keys?: string[];
+    session_id?: number;
+    mode?: "relay" | "broadcast";
+  }) => post<{ messages: SquadMessage[]; accepted: number }>("/reveng/squad/messages", body),
+  stopSquad: () => post<{ stopped: number }>("/reveng/squad/stop", {}),
+  // 轻量状态:是否有小队任务在执行(仪表盘点位,不拉消息体)。
+  squadStatus: () => get<{ running: boolean }>("/reveng/squad/status"),
+
   // ---- mcp ----
   mcpServers: () => get<{ servers: MCPServer[] }>("/mcp").then((r) => arr(r.servers)),
   saveMcpServer: (m: Partial<MCPServer>) => post<{ id: number }>("/mcp", m),
@@ -1106,16 +1317,18 @@ export const api = {
   interceptDecide: (id: number, decision: "allowed" | "denied") =>
     post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
   interceptExecution: (id: number, conversationId?: number) =>
-    get<import("@/lib/types").InterceptExecution>(`/intercept/history/${id}/execution${conversationId ? `?conversation=${conversationId}` : ""}`),
+    get<import("@/lib/types").InterceptExecution>(
+      `/intercept/history/${id}/execution${conversationId ? `?conversation=${conversationId}` : ""}`,
+    ),
   interceptDetail: (id: number) => get<InterceptDetail>(`/intercept/history/${id}`),
   interceptHistory: () => get<{ items: InterceptApprovalRow[] }>("/intercept/history").then((r) => arr(r.items)),
   interceptHistoryPage: (page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
-    get<{ items: InterceptApprovalRow[]; total?: number }>(`/intercept/history?${interceptPageQuery(page, size, filter)}`).then(
-      (r) => ({
-        items: arr(r.items),
-        total: r.total ?? r.items?.length ?? 0,
-      }),
-    ),
+    get<{ items: InterceptApprovalRow[]; total?: number }>(
+      `/intercept/history?${interceptPageQuery(page, size, filter)}`,
+    ).then((r) => ({
+      items: arr(r.items),
+      total: r.total ?? r.items?.length ?? 0,
+    })),
   interceptTask: (taskId: string) =>
     get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
   interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
@@ -1156,15 +1369,14 @@ export const api = {
 
   // ---- guard auto-allow (一键放行,带时限的 ask 自动批准) ----
   getAutoAllow: () => get<AutoAllowState>("/guard/auto-allow"),
-  setAutoAllow: (enabled: boolean, hours: number) =>
-    put<AutoAllowState>("/guard/auto-allow", { enabled, hours }),
+  setAutoAllow: (enabled: boolean, hours: number) => put<AutoAllowState>("/guard/auto-allow", { enabled, hours }),
 
   // ---- 待授权网段(引擎在授权边界外探测到的网段,待人工扩权) ----
   // 默认只返回 pending;all=true 含已决(approved/dismissed)。
   pendingScope: (taskId: string, all = false) =>
-    get<{ items: PendingScopeRow[] }>(
-      `/tasks/${encodeURIComponent(taskId)}/pending-scope${all ? "?all=1" : ""}`,
-    ).then((r) => arr(r.items)),
+    get<{ items: PendingScopeRow[] }>(`/tasks/${encodeURIComponent(taskId)}/pending-scope${all ? "?all=1" : ""}`).then(
+      (r) => arr(r.items),
+    ),
   // approve 把网段写入任务 scope,guard 后续放行;dismiss 忽略。
   // 409 = 已被(并发)决定,调用方刷新列表即可。
   decidePendingScope: (id: number, action: "approve" | "dismiss") =>
@@ -1250,8 +1462,20 @@ export const api = {
   // 400 = 无法确定立足点 IP;404 = 会话不存在。
   handoffSession: (id: string) => post<{ task_id: string }>(`/sessions/${encodeURIComponent(id)}/handoff`),
   deleteSession: (id: string) => del<{ ok: boolean }>(`/sessions/${encodeURIComponent(id)}`),
-  tunnels: (taskId?: string) =>
-    get<{ items: TunnelInfo[] }>(`/tunnels${taskQuery(taskId)}`).then((r) => arr(r.items)),
+  // ---- 功能 → WebShell ----
+  webshellPayloads: () => get<{ items: WebshellPayloadSpec[] }>("/webshell/payloads").then((r) => arr(r.items)),
+  webshellPayload: (lang: string, password = "", obfuscate = false) => {
+    const p = new URLSearchParams({ lang });
+    if (password.trim()) p.set("password", password.trim());
+    if (obfuscate) p.set("obfuscate", "1");
+    return get<WebshellPayload>(`/webshell/payload?${p.toString()}`);
+  },
+  connectWebshell: (body: { url: string; password?: string; lang?: string; secret?: string }) =>
+    post<ShellSession & { probe?: Record<string, unknown>; message?: string; shell_type?: string }>(
+      "/sessions/connect",
+      body,
+    ),
+  tunnels: (taskId?: string) => get<{ items: TunnelInfo[] }>(`/tunnels${taskQuery(taskId)}`).then((r) => arr(r.items)),
   teardownTunnel: (id: string) => post<{ ok: boolean }>(`/tunnels/${encodeURIComponent(id)}/teardown`),
   credentials: (taskId?: string) =>
     get<{ items: Credential[] }>(`/credentials${taskQuery(taskId)}`).then((r) => arr(r.items)),

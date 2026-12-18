@@ -2,8 +2,9 @@
 
 import * as React from "react";
 
-import { Loader2Icon, NetworkIcon, RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon } from "lucide-react";
 
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -20,6 +21,8 @@ import { TopologyGraph } from "./_components/topology-graph";
 import { TunnelsTab } from "./_components/tunnels-tab";
 
 const SESSIONS_POLL_MS = 10_000;
+
+const SKELETON_ROW_KEYS = ["sk-1", "sk-2", "sk-3"];
 
 export default function IntranetPage() {
   const [topology, setTopology] = React.useState<IntranetTopology | null>(null);
@@ -145,47 +148,50 @@ export default function IntranetPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <NetworkIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="text-xl font-semibold tracking-tight">内网作战</h1>
-          <Badge variant="secondary" className="tabular-nums">
-            会话 {aliveSessions}/{sessions.length}
-          </Badge>
-          <Badge variant="secondary" className="tabular-nums">
-            隧道 {tunnels.length}
-          </Badge>
-          <Badge variant="secondary" className="tabular-nums">
-            凭据 {credentials.length}
-          </Badge>
-        </div>
-        <div className="flex items-center gap-2">
-          {/* 任务过滤:照 findings 页下拉范式;选中值同时作用于拓扑与三台账(含 10s 轮询)。 */}
-          <Select value={taskId} onValueChange={setTaskId}>
-            <SelectTrigger size="sm" className="w-48">
-              <SelectValue placeholder="任务" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">全部任务</SelectItem>
-              {tasks.map((t) => {
-                const id = String(t.id);
-                const label = t.name || t.description || `任务 #${id}`;
-                return (
-                  <SelectItem key={id} value={id}>
-                    <span className="max-w-[14rem] truncate" title={label}>
-                      {label}
-                    </span>
-                  </SelectItem>
-                );
-              })}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" size="sm" className="h-8 gap-1" onClick={refreshAll}>
-            <RefreshCwIcon className={cn("size-3.5", loadingTopology && "animate-spin")} />
-            刷新
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="内网作战"
+        badges={
+          <>
+            <Badge variant="secondary" className="tabular-nums">
+              会话 {aliveSessions}/{sessions.length}
+            </Badge>
+            <Badge variant="secondary" className="tabular-nums">
+              隧道 {tunnels.length}
+            </Badge>
+            <Badge variant="secondary" className="tabular-nums">
+              凭据 {credentials.length}
+            </Badge>
+          </>
+        }
+        actions={
+          <>
+            {/* 任务过滤:照 findings 页下拉范式;选中值同时作用于拓扑与三台账(含 10s 轮询)。 */}
+            <Select value={taskId} onValueChange={setTaskId}>
+              <SelectTrigger size="sm" className="w-48">
+                <SelectValue placeholder="任务" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部任务</SelectItem>
+                {tasks.map((t) => {
+                  const id = String(t.id);
+                  const label = t.name || t.description || `任务 #${id}`;
+                  return (
+                    <SelectItem key={id} value={id}>
+                      <span className="max-w-[14rem] truncate" title={label}>
+                        {label}
+                      </span>
+                    </SelectItem>
+                  );
+                })}
+              </SelectContent>
+            </Select>
+            <Button variant="outline" size="sm" onClick={refreshAll}>
+              <RefreshCwIcon className={cn("size-3.5", loadingTopology && "animate-spin")} />
+              刷新
+            </Button>
+          </>
+        }
+      />
 
       {/* 上半部：内网拓扑 */}
       <Card>
@@ -234,8 +240,10 @@ export default function IntranetPage() {
         </TabsContent>
         <TabsContent value="creds" className="flex min-h-0 flex-1 flex-col pt-2">
           {loadingCreds && credentials.length === 0 ? (
-            <div className="py-12 text-center">
-              <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+            <div className="space-y-2">
+              {SKELETON_ROW_KEYS.map((key) => (
+                <div key={key} className="h-9 animate-pulse rounded-md bg-muted" />
+              ))}
             </div>
           ) : (
             <CredsTab credentials={credentials} loading={loadingCreds} />

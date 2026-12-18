@@ -135,6 +135,8 @@ func run() int {
 
 	// 受管暂存(F13)的下载 URL 复用主监听地址(工具返回里给 worker 一个可用的绝对 URL)。
 	srv.SetStageBaseURL(*addr)
+	// OAST 回调 URL 默认同样复用主监听地址;外网部署用 ARTEX_OAST_PUBLIC 覆盖。
+	srv.SetOASTBaseURL(*addr)
 
 	httpSrv := &http.Server{
 		Addr:              *addr,

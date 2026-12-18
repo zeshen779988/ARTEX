@@ -23,7 +23,9 @@ import {
 import { toast } from "sonner";
 
 import { MentionTextarea } from "@/components/mention-textarea";
+import { SectionEmpty } from "@/components/section-empty";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
+import { StatusBadge } from "@/components/status-badge";
 import { TodoPopover } from "@/components/todo-popover";
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { Transcript } from "@/components/transcript";
@@ -133,10 +135,11 @@ function groupByAgent(conversations: Conversation[], agentByKey: Map<string, Age
 
 // LiveBadge is the small pulsing "实时" chip reused from the task's main-agent
 // console — shown while a turn is streaming.
+// 进行中=info 蓝软徽章 + 脉冲圆点（色相之外的冗余编码，规范 §1.3）。
 function LiveBadge() {
   return (
-    <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
-      <span className="size-1 animate-pulse rounded-full bg-blue-500" />
+    <span className="inline-flex items-center gap-1 rounded-md border border-info/25 bg-info/10 px-1.5 py-0.5 font-medium text-[11px] text-info dark:border-info/30 dark:bg-info/5">
+      <span className="size-1 rounded-full bg-info motion-safe:animate-pulse" />
       实时
     </span>
   );
@@ -298,8 +301,8 @@ function LLMProfileRow({
 
   return (
     <div className="flex min-w-0 shrink-0 items-center gap-1 px-1 pt-0.5 pb-1">
-      <ZapIcon className="text-muted-foreground/50 size-3 shrink-0" />
-      <span className="truncate text-muted-foreground/70 text-xs" title={label}>
+      <ZapIcon className="size-3 shrink-0 text-muted-foreground" />
+      <span className="truncate text-muted-foreground text-xs" title={label}>
         {label}
       </span>
       <Popover open={open} onOpenChange={disabled ? undefined : setOpen}>
@@ -307,7 +310,7 @@ function LLMProfileRow({
           <button
             type="button"
             disabled={disabled}
-            className="flex shrink-0 items-center gap-0.5 text-primary text-xs hover:underline disabled:pointer-events-none disabled:opacity-40"
+            className="flex shrink-0 items-center gap-0.5 text-primary text-xs underline-offset-4 hover:underline disabled:pointer-events-none disabled:opacity-40"
           >
             更换
             <ChevronDownIcon className="size-3" />
@@ -431,7 +434,7 @@ function DraftChat({
                 <Bot className="size-3.5" />
                 {a.name}
                 {!a.builtin && (
-                  <Badge variant="outline" className="px-1 py-0 text-[9px]">
+                  <Badge variant="outline" className="px-1 py-0 text-[11px]">
                     自定义
                   </Badge>
                 )}
@@ -446,13 +449,11 @@ function DraftChat({
   return (
     <>
       {/* empty / landing state fills the panel */}
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center">
-        <div className="bg-primary/10 flex size-12 items-center justify-center rounded-full">
-          <Bot className="text-primary size-6" />
-        </div>
-        <div className="text-sm font-medium">开始和「{agent?.name ?? "Agent"}」对话</div>
-        {agent?.description && <p className="text-muted-foreground max-w-md text-xs">{agent.description}</p>}
-      </div>
+      <SectionEmpty
+        icon={Bot}
+        title={`开始和「${agent?.name ?? "Agent"}」对话`}
+        description={agent?.description}
+      />
 
       <Composer
         value={input}
@@ -767,7 +768,7 @@ function ChatView({
         <span className="min-w-0 max-w-48 truncate text-sm font-medium">{agent?.name ?? conv.agent_key}</span>
         <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">{conv.agent_key}</span>
         {agent && !agent.builtin && (
-          <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
+          <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[11px]">
             自定义
           </Badge>
         )}
@@ -796,13 +797,11 @@ function ChatView({
       <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
         <div className="min-w-0 max-w-full px-4 py-3" ref={contentRef}>
           {messages.length === 0 && !running ? (
-            <div className="text-muted-foreground py-10 text-center text-sm">
-              开始和「{agent?.name ?? conv.agent_key}」对话
-            </div>
+            <SectionEmpty icon={Bot} title={`开始和「${agent?.name ?? conv.agent_key}」对话`} className="py-10" />
           ) : (
             <>
               {hasMore && (
-                <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">向上滚动加载更早的消息…</div>
+                <div className="pb-2 text-center text-[11px] text-muted-foreground">向上滚动加载更早的消息…</div>
               )}
               <Transcript activity={messages} live={running} chat fetchDetail={fetchDetail} focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined} />
             </>
@@ -931,10 +930,9 @@ const ConversationItem = React.memo(function ConversationItem({
             {pinned && <PinIcon className="text-primary size-3 shrink-0" aria-label="已置顶" />}
             <div className="truncate text-sm">{conv.title || "新对话"}</div>
             {conv.running ? (
-              <Badge variant="secondary" className="shrink-0 gap-1" title="Agent 正在运行">
-                <Spinner className="size-3" aria-hidden="true" />
-                运行中
-              </Badge>
+              <span className="shrink-0" title="Agent 正在运行">
+                <StatusBadge domain="task" value="running" dot pulse />
+              </span>
             ) : null}
           </div>
           <div className="text-muted-foreground flex min-w-0 items-center gap-1 text-[11px]">
@@ -953,7 +951,7 @@ const ConversationItem = React.memo(function ConversationItem({
                 minute: "2-digit",
               })}
             </span>
-            <span className="shrink-0 opacity-60">#{conv.id}</span>
+            <span className="shrink-0">#{conv.id}</span>
           </div>
         </button>
       )}
@@ -1037,7 +1035,7 @@ function AgentGroupHeader({
       {group.runningCount > 0 && (
         <Spinner className="size-3 shrink-0" aria-label={`${group.runningCount} 个对话运行中`} />
       )}
-      <span className="shrink-0 tabular-nums opacity-60">{group.conversations.length}</span>
+      <span className="shrink-0 tabular-nums">{group.conversations.length}</span>
     </button>
   );
 }
@@ -1429,9 +1427,10 @@ export default function ChatPage() {
           >
             <div className="flex min-w-0 flex-col gap-0.5 p-2">
               {filteredConversations.length === 0 && (
-                <p className="text-muted-foreground px-2 py-6 text-center text-xs">
-                  {agentFilter === null ? "暂无对话" : "该 Agent 暂无对话"}
-                </p>
+                <SectionEmpty
+                  title={agentFilter === null ? "暂无对话" : "该 Agent 暂无对话"}
+                  className="px-2 py-6"
+                />
               )}
               {pinnedConversations.map((c) => (
                 <ConversationItem

@@ -2,9 +2,20 @@
 
 import * as React from "react";
 
-import { CpuIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  CpuIcon,
+  ImageIcon,
+  KeyboardIcon,
+  Loader2Icon,
+  RadioTowerIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+  Trash2Icon,
+  UploadIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -41,6 +52,10 @@ export default function SystemSettingsPage() {
   // 操作约束注入范围(默认都开)。
   const [injectPlanner, setInjectPlanner] = React.useState(true);
   const [injectWorker, setInjectWorker] = React.useState(true);
+  // 全局背景壁纸:上传/移除即时生效(全站组件监听 artex:background-changed)。
+  const [backgroundUrl, setBackgroundUrl] = React.useState("");
+  const [backgroundBusy, setBackgroundBusy] = React.useState<"" | "upload" | "remove">("");
+  const backgroundInput = React.useRef<HTMLInputElement | null>(null);
   // 纯前端偏好：不走 /api/settings，直接读写 localStorage。
   const sendMode = useChatSendMode();
 
@@ -57,6 +72,7 @@ export default function SystemSettingsPage() {
     setWorkers(String(s.workers ?? 3));
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
+    setBackgroundUrl(s.background_url ?? "");
   }, []);
 
   const saveWorkers = () => {
@@ -72,7 +88,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success("已保存并发工作 agent 数（对之后启动的任务生效）");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingWorkers(false));
   };
 
@@ -84,7 +100,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success("已保存 Python 解释器配置");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSaving(false));
   };
   const detectPython = () => {
@@ -146,6 +162,38 @@ export default function SystemSettingsPage() {
       .catch(() => setInjectWorker(!v)); // revert on failure
   };
 
+  // 全局背景:上传/移除后广播事件,GlobalBackground 组件即时重拉并应用壁纸。
+  const pickBackground = (file: File | null) => {
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) {
+      toast.error("图片不能超过 20MB");
+      return;
+    }
+    setBackgroundBusy("upload");
+    api
+      .backgroundUpload(file)
+      .then((r) => {
+        setBackgroundUrl(r.background_url);
+        window.dispatchEvent(new Event("artex:background-changed"));
+        toast.success("全局背景已更新，全站已生效");
+      })
+      .catch((e) => toast.error(`上传失败：${(e as Error).message}`))
+      .finally(() => setBackgroundBusy(""));
+  };
+
+  const removeBackground = () => {
+    setBackgroundBusy("remove");
+    api
+      .backgroundDelete()
+      .then(() => {
+        setBackgroundUrl("");
+        window.dispatchEvent(new Event("artex:background-changed"));
+        toast.success("已移除全局背景");
+      })
+      .catch((e) => toast.error(`移除失败：${(e as Error).message}`))
+      .finally(() => setBackgroundBusy(""));
+  };
+
   // Persist a web-search patch (enable and/or backend). Optimistic with refetch.
   const saveWebSearch = (patch: Partial<Settings>) => {
     setSaving(true);
@@ -156,7 +204,7 @@ export default function SystemSettingsPage() {
         toast.success("已保存网络搜索配置");
       })
       .catch((e) => {
-        toast.error("保存失败：" + (e as Error).message);
+        toast.error(`保存失败：${(e as Error).message}`);
         api
           .settings()
           .then(apply)
@@ -174,7 +222,7 @@ export default function SystemSettingsPage() {
         setBraveKeyInput("");
         toast.success("已保存 Brave API Key");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingKey(false));
   };
 
@@ -187,7 +235,7 @@ export default function SystemSettingsPage() {
         setTavilyKeyInput("");
         toast.success("已保存 Tavily API Key");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingTavilyKey(false));
   };
 
@@ -199,7 +247,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success(proxyInput.trim() ? "已保存出口代理" : "已清除出口代理（改为直连）");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingProxy(false));
   };
 
@@ -211,7 +259,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success(globalProxyInput.trim() ? "已保存全局代理" : "已清除全局代理（改为直连）");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingGlobalProxy(false));
   };
 
@@ -228,9 +276,9 @@ export default function SystemSettingsPage() {
       })
       .then((r) => {
         if (r.ok) toast.success(`搜索测试成功 · ${r.backend} 返回 ${r.count} 条结果`);
-        else toast.error("搜索测试失败：" + (r.error || "未知错误"));
+        else toast.error(`搜索测试失败：${r.error || "未知错误"}`);
       })
-      .catch((e) => toast.error("搜索测试失败：" + (e as Error).message))
+      .catch((e) => toast.error(`搜索测试失败：${(e as Error).message}`))
       .finally(() => setTesting(false));
   };
 
@@ -239,10 +287,7 @@ export default function SystemSettingsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">系统配置</h1>
-        <p className="text-muted-foreground text-sm">全局运行时开关</p>
-      </div>
+      <PageHeader title="系统配置" description="全局运行时开关" />
 
       {/* 多列而非 grid：网络搜索卡片比其余高数倍，且高度随所选后端变化（brave/tavily
           的 key 输入是条件渲染）。grid 会按最高的一张撑满整行、在旁边留下大片空白，
@@ -253,7 +298,60 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
+              <ImageIcon className="size-4" />
+              全局背景
+            </CardTitle>
+            <CardDescription>
+              上传一张图片作为整个系统的背景壁纸，所有页面共用同一张图。支持 PNG / JPEG / WebP / GIF，最大
+              20MB；建议使用 16:9 或更宽的图片。壁纸以半透明遮罩铺底，保证文字可读。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {backgroundUrl ? (
+              <div className="overflow-hidden rounded-lg border bg-muted/20">
+                {/* biome-ignore lint/performance/noImgElement: 背景预览为已上传的静态图片 */}
+                <img src={backgroundUrl} alt="全局背景预览" className="h-36 w-full object-cover" />
+              </div>
+            ) : (
+              <div className="flex h-24 items-center justify-center rounded-lg border border-dashed bg-muted/10 text-muted-foreground text-xs">
+                尚未设置背景
+              </div>
+            )}
+            <input
+              ref={backgroundInput}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              className="hidden"
+              onChange={(e) => {
+                pickBackground(e.target.files?.[0] ?? null);
+                e.target.value = "";
+              }}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                onClick={() => backgroundInput.current?.click()}
+                disabled={!loaded || backgroundBusy !== ""}
+              >
+                {backgroundBusy === "upload" ? <Loader2Icon className="animate-spin" /> : <UploadIcon />}
+                {backgroundUrl ? "更换图片" : "上传图片"}
+              </Button>
+              {backgroundUrl && (
+                <Button type="button" variant="outline" onClick={removeBackground} disabled={backgroundBusy !== ""}>
+                  {backgroundBusy === "remove" ? <Loader2Icon className="animate-spin" /> : <Trash2Icon />} 移除背景
+                </Button>
+              )}
+              <span className="ml-auto text-muted-foreground text-xs">
+                {backgroundUrl ? "背景已应用到全站" : "推荐 1920×1080 以上"}
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
               <RadioTowerIcon className="size-4" />
               流量捕获
             </CardTitle>
@@ -266,7 +364,7 @@ export default function SystemSettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="traffic-capture" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="traffic-capture" className="font-normal text-muted-foreground text-sm">
               {trafficCapture ? "已开启 · 正在记录流量并注入代理" : "已关闭 · 不记录、不注入代理"}
             </Label>
             <Switch
@@ -280,7 +378,7 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
               <RadioTowerIcon className="size-4" />
               Agent 自动绑定流量
             </CardTitle>
@@ -293,7 +391,7 @@ export default function SystemSettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="agent-traffic-binding" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="agent-traffic-binding" className="font-normal text-muted-foreground text-sm">
               {agentTrafficBinding ? "已开启 · 会增加 Token 消耗" : "已关闭 · 可继续人工绑定"}
             </Label>
             <Switch
@@ -308,7 +406,7 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
               <RadioTowerIcon className="size-4" />
               全局代理
             </CardTitle>
@@ -325,7 +423,7 @@ export default function SystemSettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
-            <Label htmlFor="global-proxy" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="global-proxy" className="font-normal text-muted-foreground text-sm">
               代理地址
             </Label>
             <div className="flex items-center gap-2">
@@ -349,7 +447,7 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
               <ShieldAlertIcon className="size-4" />
               操作约束注入
             </CardTitle>
@@ -363,7 +461,7 @@ export default function SystemSettingsPage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-planner" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="inject-planner" className="font-normal text-muted-foreground text-sm">
                 注入规划者（planner）{injectPlanner ? " · 已开启" : " · 已关闭"}
               </Label>
               <Switch
@@ -374,7 +472,7 @@ export default function SystemSettingsPage() {
               />
             </div>
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-worker" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="inject-worker" className="font-normal text-muted-foreground text-sm">
                 注入执行者（worker）{injectWorker ? " · 已开启" : " · 已关闭"}
               </Label>
               <Switch
@@ -389,7 +487,7 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
               <SearchIcon className="size-4" />
               网络搜索
             </CardTitle>
@@ -399,13 +497,13 @@ export default function SystemSettingsPage() {
               记录代理，独立于流量捕获。
               <br />
               来源可选 <b>DuckDuckGo（ddgs）</b>（无需 Key）、<b>Brave（免费版）</b>（需填写 Brave API Key）、{" "}
-              <b>Tavily</b>（需填写 Tavily API Key）或 <b>DeepSeek</b>（复用当前 LLM 配置）。总开关关闭时，各
-              Agent 的网络搜索开关不可用。
+              <b>Tavily</b>（需填写 Tavily API Key）或 <b>DeepSeek</b>（复用当前 LLM 配置）。总开关关闭时，各 Agent
+              的网络搜索开关不可用。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="web-search" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="web-search" className="font-normal text-muted-foreground text-sm">
                 {webSearch ? "总开关已开启 · 可在各 Agent 配置里单独启用" : "已关闭 · 各 Agent 无法启用网络搜索"}
               </Label>
               <Switch
@@ -421,7 +519,7 @@ export default function SystemSettingsPage() {
 
             {webSearch && (
               <div className="flex items-center justify-between gap-4">
-                <Label className="text-sm font-normal text-muted-foreground">搜索来源</Label>
+                <Label className="font-normal text-muted-foreground text-sm">搜索来源</Label>
                 <Select
                   value={backend}
                   disabled={!loaded || saving}
@@ -444,8 +542,8 @@ export default function SystemSettingsPage() {
             )}
 
             {webSearch && backend === "deepseek" && (
-              <div className="border-border/60 bg-muted/30 flex flex-col gap-2 rounded-md border p-3">
-                <p className="text-sm font-medium">DeepSeek 官方联网搜索</p>
+              <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3">
+                <p className="font-medium text-sm">DeepSeek 官方联网搜索</p>
                 <p className="text-muted-foreground text-xs leading-relaxed">
                   该来源直接复用<b>当前激活的 LLM 配置</b>。因此它
                   <b>仅支持 DeepSeek 官方模型</b>，且该配置<b>必须使用 anthropic 协议</b>
@@ -464,9 +562,9 @@ export default function SystemSettingsPage() {
 
             {webSearch && backend === "brave-free" && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="brave-key" className="font-normal text-muted-foreground text-sm">
                   Brave Search API Key
-                  {braveKeySet && <span className="ml-2 text-xs text-emerald-500">已配置</span>}
+                  {braveKeySet && <span className="ml-2 text-success text-xs">已配置</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -487,7 +585,7 @@ export default function SystemSettingsPage() {
                   </Button>
                 </div>
                 {braveNeedsKey && (
-                  <p className="text-xs text-amber-500">
+                  <p className="text-warning text-xs">
                     已选择 Brave 但尚未配置 Key —— 在保存 Key 之前，搜索工具不会启用。
                   </p>
                 )}
@@ -499,9 +597,9 @@ export default function SystemSettingsPage() {
 
             {webSearch && backend === "tavily" && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="tavily-key" className="font-normal text-muted-foreground text-sm">
                   Tavily Search API Key
-                  {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">已配置</span>}
+                  {tavilyKeySet && <span className="ml-2 text-success text-xs">已配置</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -522,7 +620,7 @@ export default function SystemSettingsPage() {
                   </Button>
                 </div>
                 {webSearch && backend === "tavily" && !tavilyKeySet && (
-                  <p className="text-xs text-amber-500">
+                  <p className="text-warning text-xs">
                     已选择 Tavily 但尚未配置 Key —— 在保存 Key 之前，搜索工具不会启用。
                   </p>
                 )}
@@ -532,7 +630,7 @@ export default function SystemSettingsPage() {
 
             {webSearch && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="ws-proxy" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="ws-proxy" className="font-normal text-muted-foreground text-sm">
                   出口代理（可选）
                 </Label>
                 <div className="flex items-center gap-2">
@@ -575,7 +673,7 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
               <RadioTowerIcon className="size-4" />
               自定义脚本 · Python 解释器
             </CardTitle>
@@ -605,7 +703,7 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
               <CpuIcon className="size-4" />
               工作并发 · Work Agent 数
             </CardTitle>
@@ -634,7 +732,7 @@ export default function SystemSettingsPage() {
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex items-center gap-2">
               <KeyboardIcon className="size-4" />
               会话输入框发送键位
             </CardTitle>
@@ -645,7 +743,7 @@ export default function SystemSettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="chat-send-mode" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="chat-send-mode" className="font-normal text-muted-foreground text-sm">
               发送方式
             </Label>
             <Select value={sendMode} onValueChange={(v) => setChatSendMode(v as ChatSendMode)}>

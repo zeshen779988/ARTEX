@@ -96,6 +96,15 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 					return // caller stopped consuming (cancel / early exit)
 				}
 				if err != nil {
+					// Mid-stream failure: output already reached the caller, so
+					// failover is unsafe — but the breaker must still be fed.
+					// Without this a profile that reliably dies mid-stream was
+					// re-picked every round (llm_profile_health stayed empty).
+					if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+						if p.health.Trip(m.ID, trimErr(err), isHardFailure(err)) {
+							log.Printf("[llmpool] 配置 %q(%s) 已熔断(流中断)：%s", m.Name, m.Model, trimErr(err))
+						}
+					}
 					return // terminal error already handed to the caller
 				}
 			}

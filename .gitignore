@@ -54,7 +54,23 @@ Thumbs.db
 # 调度器运行/模拟产生的事件日志（测试产物，不提交）
 *-events.csv
 
-# bench 基准测试相关（本地产物，不提交）
-/bench/
+# bench 基准测试：代码入库（CI 跑离线门）；本地凭据与报告产物不提交
+/bench/.env
+/bench-report.json
 /Dockerfile.bench
 /Dockerfile.bench.v2
+
+# 本地运行产物（Windows 单二进制 / 备份 / 日志 / 密钥 / 临时备份目录）
+/artex.exe
+/artex.exe.*
+*.log
+*.log.*
+/gate.key
+/.deploy-backup/
+/.deploy-check/
+/.dist-backup-*/
+/.img-backup-*/
+/.ui-refresh-backup-*/
+/server/webui/.dist-backup-*/
+/run-artex.bat.bak-*
+/bench/.env

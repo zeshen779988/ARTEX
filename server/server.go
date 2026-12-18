@@ -24,6 +24,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/oast"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/session"
 	stagepkg "github.com/Autumn-27/artex/stage"
@@ -46,9 +47,11 @@ type Server struct {
 	ctx    context.Context
 
 	skillDir  string              // root directory for skill subdirectories
+	toolCatalog string            // 已安装工具清单(data/tools + ARTEX_EXTRA_PATH),注入 worker 提示词
 	jwtKey    []byte              // HS256 signing key loaded from / generated into dataDir/jwt.key
 	gate      *Gate               // 反测绘伪装门控(F14,见 gate.go);nil = 关闭
 	stage     *stagepkg.Manager   // 受管文件投递暂存(F13,见 stage.go);nil = 降级关闭
+	oast      *oast.Collector     // 托管带外测试回调(见 oast.go);nil = 未初始化
 	sessReg   *session.Registry   // 立足点会话注册表(期 1a,见 session.go);nil = DB 未就绪
 	sessStore *db.SessionStore    // 会话落库访问层(secret AES-GCM,密钥由 jwtKey 派生)
 	credStore *db.CredentialStore // 凭据落库访问层(期 2,secret AES-GCM,与 sessions 不同域标签)
@@ -56,6 +59,8 @@ type Server struct {
 	reverse   *PenelopeHandler    // 反弹 shell handler(期 5,见 reverse.go);nil = DB 未就绪
 	tickets   sseTicketStore      // SSE 一次性票据(F6,见 auth.go),零值可用
 	authkv    authKV              // auth 持久层注入(测试用);nil = 走 m.pg
+	er        *EREngine           // 应急响应引擎(见 emergency.go);nil 时按需懒初始化
+	erOnce    sync.Once
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -84,6 +89,12 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+
+	// squadMu 保护 squadCancels:逆向小队每个外部 CLI Agent 调用的取消函数(按消息 id)。
+	// 小队消息是独立的外部子进程,与 chat/trigger 生命周期无关;服务重启时 DB 里
+	// pending/running 的行会被标记为中断。
+	squadMu      sync.Mutex
+	squadCancels map[int64]context.CancelFunc
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's策略: serial → limit 1 (+ optional
@@ -161,9 +172,18 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile: map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		squadCancels: map[int64]context.CancelFunc{}}
 	s.initSideQuestions()
 	s.initStage(dataDir) // 受管文件投递暂存(F13);失败降级为关闭,不影响启动
+	s.initOAST()         // 托管带外测试回调(OAST);无外部基址时 mint 会明确报错
+	s.toolCatalog = buildToolCatalog(dataDir)
+	if dirs := knowledgeDirs(); len(dirs) > 0 {
+		log.Printf("[knowledge] 离线语料目录: %v（search_knowledge 可用）", dirs)
+	}
+	if dirs := templateDirs(); len(dirs) > 0 {
+		log.Printf("[template] nuclei 模板目录: %v（template_search 可用）", dirs)
+	}
 	checkToolsManifest(dataDir) // 期 6 外部工具清单自检(缺失常态,只打汇总日志)
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
@@ -235,7 +255,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
+		s.seedCVETools()           // CVE 公开漏洞查询工具 seed 进 tools 表(默认绑 worker+planner)
+		s.startCVEWarm()           // 后台预热本地 NVD 镜像(常见组件),让 lookup_cve 少走在线限速
+		s.seedCVEAnalystTools()    // CVE 场景研判工具 seed 进 tools 表(绑 cve_analyst)
+		s.seedReverseAnalystTools() // 逆向分析工具 seed 进 tools 表(绑 reverse_analyst)
+		s.initRevEngSquad()        // 逆向 Agent 小队:seed 四个外部 CLI Agent + 命令探测 + 中断恢复
 		s.seedStageShareTool()     // F13 受管文件投递工具 seed 进 tools 表(默认绑 worker)
+		s.seedOASTTools()          // 托管带外测试工具(oast_mint/oast_poll) seed 进 tools 表(默认绑 worker)
+		s.seedKnowledgeTools()     // 离线知识库检索工具(search_knowledge) seed 进 tools 表(默认绑 worker+planner)
+		s.seedTemplateTools()      // nuclei 模板检索工具(template_search) seed 进 tools 表(默认绑 worker+planner)
 		s.initSessions()           // 期 1a 立足点会话子系统:Registry + 启动恢复(DB 存活会话)
 		s.seedSessionTools()       // 会话工具 seed 进 tools 表(默认绑 worker)
 		s.initCredentials()        // 期 2 凭据一等实体:落库访问层(secret AES-GCM)
@@ -345,12 +373,24 @@ func (s *Server) agentRunSeconds(key string) int {
 }
 
 // loadLLMConfig reads the active LLM profile from PG (llm_profiles).
+// profileProxy 决定某个 LLM 配置的出站代理：配置自带 proxy 优先，
+// 否则回落到「VPN 出口代理」（settings.vpn_egress_proxy，空=直连）。
+func (s *Server) profileProxy(profileProxy string) string {
+	if p := strings.TrimSpace(profileProxy); p != "" {
+		return p
+	}
+	if s.m == nil {
+		return ""
+	}
+	return s.m.VPNProxy()
+}
+
 func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	p, err := s.m.pg.ActiveProfile()
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, s.profileProxy(p.Proxy))
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -537,7 +577,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, s.profileProxy(p.Proxy))
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -768,6 +808,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
 	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
+	mux.HandleFunc("POST /api/tasks/{id}/hints", s.postTaskHint) // 人工提示直连(不经过 mainagent)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
@@ -793,6 +834,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/companies/{id}", s.deleteCompany)
 	mux.HandleFunc("POST /api/companies/{id}/scope", s.addCompanyScope)
 	mux.HandleFunc("POST /api/companies/reattribute", s.reattribute)
+
+	// 公司资产 → ICP 查询：备案/官网/已解析域名汇总 + 一键同步企业+资产。
+	mux.HandleFunc("GET /api/company/icp/settings", s.getICPSettings)
+	mux.HandleFunc("PUT /api/company/icp/settings", s.putICPSettings)
+	mux.HandleFunc("POST /api/company/icp/query", s.queryICP)
+	mux.HandleFunc("POST /api/company/icp/sync", s.syncICPAssets)
 
 	mux.HandleFunc("GET /api/exploration/frontier", s.frontier)
 	mux.HandleFunc("GET /api/exploration/findings", s.findings)
@@ -826,6 +873,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("POST /api/gc", s.gc)
+	// 应急响应（攻击大屏）：快照 / SSE 事件流 / 人工备注 / 处置动作。
+	s.registerER(mux)
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
 	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
@@ -841,7 +890,29 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("GET /api/settings/background", s.getGlobalBackground)
+	mux.HandleFunc("POST /api/settings/background", s.uploadGlobalBackground)
+	mux.HandleFunc("DELETE /api/settings/background", s.deleteGlobalBackground)
 	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
+	// VPN 出口代理：填端口即可，测一下能看到实际出口 IP。
+	mux.HandleFunc("POST /api/settings/vpn-egress/test", s.pgTestEgressIP)
+	// 逆向管理：上传二进制 → 十六进制浏览 → reverse_analyst 专属分析会话。
+	mux.HandleFunc("GET /api/reverse/sessions", s.pgListReverseSessions)
+	mux.HandleFunc("POST /api/reverse/upload", s.pgCreateReverseSession)
+	mux.HandleFunc("DELETE /api/reverse/sessions/{id}", s.pgDeleteReverseSession)
+	mux.HandleFunc("GET /api/reverse/sessions/{id}/hex", s.pgReverseSessionHex)
+	mux.HandleFunc("POST /api/reverse/sessions/{id}/chat", s.pgEnsureReverseConversation)
+	// 逆向 Agent 小队:外部 CLI Agent 管理 + 群消息分发。
+	mux.HandleFunc("GET /api/reveng/agents", s.pgListRevEngAgents)
+	mux.HandleFunc("PUT /api/reveng/agents/{key}", s.pgUpdateRevEngAgent)
+	mux.HandleFunc("POST /api/reveng/agents/{key}/detect", s.pgDetectRevEngAgent)
+	mux.HandleFunc("POST /api/reveng/agents/{key}/check", s.pgCheckRevEngAgent)
+	mux.HandleFunc("POST /api/reveng/agents/{key}/verify", s.pgVerifyRevEngAgent)
+	mux.HandleFunc("POST /api/reveng/agents/{key}/primary", s.pgSetRevEngPrimary)
+	mux.HandleFunc("GET /api/reveng/squad/messages", s.pgListSquadMessages)
+	mux.HandleFunc("POST /api/reveng/squad/messages", s.pgSendSquadMessage)
+	mux.HandleFunc("POST /api/reveng/squad/stop", s.pgStopSquad)
+	mux.HandleFunc("GET /api/reveng/squad/status", s.pgRevEngSquadStatus)
 	mux.HandleFunc("GET /api/report", s.getReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
@@ -900,6 +971,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/mcp/{id}", s.pgDeleteMCP)
 	mux.HandleFunc("GET /api/mcp/{id}/tools", s.pgMCPTools)
 	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.pgRefreshMCP)
+	// CVE 公开漏洞库（Agent 配置 → CVE 漏洞库）：本地镜像检索 + 按 NVD 导入。
+	mux.HandleFunc("GET /api/cve", s.pgListCVE)
+	mux.HandleFunc("POST /api/cve/import", s.pgImportCVE)
+	mux.HandleFunc("GET /api/cve/settings", s.pgCVESettings)
+	mux.HandleFunc("POST /api/cve/settings", s.pgCVESettings)
+	// CVE 场景研判：挑一条公开 CVE + 目标与诉求 → cve_analyst 判定是否适配。
+	mux.HandleFunc("GET /api/cve/assessments", s.pgListCVEAssessments)
+	mux.HandleFunc("POST /api/cve/assessments", s.pgCreateCVEAssessment)
+	mux.HandleFunc("GET /api/cve/assessments/{id}", s.pgGetCVEAssessment)
+	mux.HandleFunc("GET /api/cve/{id}", s.pgGetCVE)
+	mux.HandleFunc("DELETE /api/cve/{id}", s.pgDeleteCVE)
 	// 资产同步 — ScopeSentry 数据源
 	mux.HandleFunc("GET /api/sync/scopesentry/status", s.syncSSStatus)
 	mux.HandleFunc("POST /api/sync/scopesentry/datasource", s.syncSSDatasource)
@@ -976,6 +1058,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/write", s.intranetWriteFile)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.intranetDeleteSession)
 	mux.HandleFunc("POST /api/sessions/{id}/handoff", s.sessionHandoff) // 期 4:外网→内网任务移交
+	// 功能 → WebShell：列出可生成马型 / 渲染马体 / 输入地址直接连成会话。
+	mux.HandleFunc("GET /api/webshell/payloads", s.pgListWebshellPayloads)
+	mux.HandleFunc("GET /api/webshell/payload", s.pgWebshellPayload)
+	mux.HandleFunc("POST /api/sessions/connect", s.pgConnectWebshell)
 	mux.HandleFunc("GET /api/tunnels", s.intranetListTunnels)
 	mux.HandleFunc("POST /api/tunnels/{id}/teardown", s.intranetTeardownTunnel)
 	mux.HandleFunc("GET /api/credentials", s.intranetListCredentials)
@@ -991,8 +1077,9 @@ func (s *Server) Handler() http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	root.HandleFunc("GET /s/{token}/{name}", s.stageDownload)
+	root.HandleFunc("/o/", s.oastHit) // OAST 带外回调面(任何方法,目标机器无 JWT)
 	root.Handle("/", s.webuiHandler())
-	return s.gate.wrap(root)
+	return lanReadOnly(hostGuard(s.gate.wrap(root)))
 }
 
 // SetGate 安装反测绘伪装门控(gate.go 的 NewGate 产物;nil = 直通)。
@@ -1460,7 +1547,15 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			if cfg.SessionHeaderKey == "" {
 				cfg.SessionHeaderKey = p.SessionHeaderKey
 			}
+			// 表单没填代理时，按该配置实际会用的代理来测：已存代理 > VPN 出口。
+			if cfg.Proxy == "" {
+				cfg.Proxy = s.profileProxy(p.Proxy)
+			}
 		}
+	}
+	// 没指定 profile 时同样回落到 VPN 出口，保证「测试通过」= 「真能跑」。
+	if cfg.Proxy == "" {
+		cfg.Proxy = s.profileProxy("")
 	}
 	if cfg.APIKey == "" {
 		s.cfgMu.Lock()
@@ -3215,6 +3310,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
 		"web_search_proxy":         proxy,                       // 独立出口代理(http/https/socks5)，空=直连
 		"global_proxy":             s.m.GlobalProxy(),           // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
+		"vpn_egress_proxy":         s.m.VPNProxy(),              // VPN 出口代理：只让 LLM(模型)请求走它，空=直连
 		"python_interpreter":       strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
 		"workers":                  s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
 		"task_concurrency_enabled": concOn,                      // 任务并发上限开关(默认关)
@@ -3226,6 +3322,9 @@ func (s *Server) settingsPayload() map[string]any {
 		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
 		"constraints_inject_planner": s.constraintInjectPlanner(),
 		"constraints_inject_worker":  s.constraintInjectWorker(),
+		// 全局背景壁纸(系统配置 → 全局背景):有图时给带 mtime 版本参数的 URL,空=未设置。
+		"background_url":        s.globalBackgroundURL(),
+		"background_updated_at": s.globalBackgroundUpdatedAt(),
 	}
 }
 
@@ -3259,6 +3358,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TavilyKey        *string `json:"tavily_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // 独立出口代理(http/https/socks5)；null=不改，""=清空
 		GlobalProxy      *string `json:"global_proxy"`       // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
+		VPNProxy         *string `json:"vpn_egress_proxy"`   // VPN 出口代理：只让 LLM 请求走它(填端口即可)；null=不改，""=清空
 		PythonInterp     *string `json:"python_interpreter"` // 自定义脚本工具的 python 解释器路径
 		Workers          *int    `json:"workers"`            // 并发工作 agent 数(>0)；对之后启动的任务生效
 		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
@@ -3367,6 +3467,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
+	}
+	if req.VPNProxy != nil {
+		// VPN 出口只影响 LLM 出站，校验失败属客户端输入错误。
+		if err := s.m.SetVPNProxy(*req.VPNProxy); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		// 已构建的 provider 握着旧 HTTP client，缓存整体作废后由 applyLLM 重建。
+		s.invalidateProfileAgents()
+		changed = true
 	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
@@ -3720,14 +3830,26 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 
 // --- utils ---
 
+// cors only echoes CORS headers back to allowlisted origins. The old wildcard (*)
+// let any web page the operator visited read responses from this API — combined
+// with the no-auth default that meant cross-site command execution. Same-origin
+// requests (the embedded UI) and CLI clients send no Origin and need no headers.
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(204)
-			return
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if !originAllowed(origin) {
+				http.Error(w, "cross-origin request denied", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With")
+			w.Header().Set("Access-Control-Max-Age", "600")
+			w.Header().Add("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(204)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

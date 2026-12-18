@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
+import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, LightbulbIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -24,6 +24,15 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
   Popover,
   PopoverContent,
   PopoverDescription,
@@ -35,6 +44,7 @@ import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import type { LLMProfile, Task } from "@/lib/types";
@@ -139,7 +149,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
       setOpen(false);
       onUpdated();
     } catch (error) {
-      toast.error("更新失败：" + (error as Error).message);
+      toast.error(`更新失败：${(error as Error).message}`);
     } finally {
       setSaving(false);
     }
@@ -211,6 +221,9 @@ function TaskDetailInner() {
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
+  const [hintOpen, setHintOpen] = React.useState(false);
+  const [hintText, setHintText] = React.useState("");
+  const [hintBusy, setHintBusy] = React.useState(false);
 
   React.useEffect(() => {
     api
@@ -281,7 +294,7 @@ function TaskDetailInner() {
       setPaused(next);
       toast.success(next ? "已暂停探索" : "已恢复探索");
     } catch (e) {
-      toast.error("操作失败：" + (e as Error).message);
+      toast.error(`操作失败：${(e as Error).message}`);
     }
   }
 
@@ -295,6 +308,23 @@ function TaskDetailInner() {
     } catch (error) {
       toast.error(`归档失败：${(error as Error).message}`);
       setArchiving(false);
+    }
+  }
+
+  async function submitHint() {
+    const text = hintText.trim();
+    if (!text || hintBusy) return;
+    setHintBusy(true);
+    try {
+      await api.addTaskHint(id, text);
+      toast.success("提示已写入，规划者下一轮会读到");
+      setHintOpen(false);
+      setHintText("");
+      load();
+    } catch (error) {
+      toast.error(`注入失败：${(error as Error).message}`);
+    } finally {
+      setHintBusy(false);
     }
   }
 
@@ -363,8 +393,51 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
+          <Dialog open={hintOpen} onOpenChange={setHintOpen}>
+            <DialogTrigger asChild>
+              <Button size="sm" variant="outline" disabled={terminal} title="给任务注入提示，直接写入探索图并不经过主 Agent">
+                <LightbulbIcon />
+                <span className="hidden sm:inline">提示</span>
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="sm:max-w-lg">
+              <DialogHeader>
+                <DialogTitle>给任务 #{task.id} 注入提示</DialogTitle>
+                <DialogDescription>
+                  提示直接写入探索图，规划者下一轮读取；用来纠偏、指定优先级或补充情报，不需要经过主 Agent。
+                </DialogDescription>
+              </DialogHeader>
+              <Textarea
+                value={hintText}
+                onChange={(e) => setHintText(e.target.value)}
+                placeholder="例如：优先打认证后的 /api/v2 接口；10.0.0.20 上 SUCCESS 响应要人工复核；试试 x-forwarded-host 绕 SSRF 白名单"
+                rows={4}
+                maxLength={2000}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void submitHint();
+                  }
+                }}
+              />
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setHintOpen(false)}>
+                  取消
+                </Button>
+                <Button onClick={() => void submitHint()} disabled={hintBusy || !hintText.trim()}>
+                  {hintBusy ? <Spinner /> : <LightbulbIcon />}
+                  注入
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          <StatusBadge
+            domain={terminal ? "task" : "engine"}
+            value={terminal ? task.status : engineMode}
+            dot
+            pulse={!terminal && engineMode === "exploring"}
+          />
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
@@ -403,7 +476,7 @@ function TaskDetailInner() {
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
                 {t.value === "intercept" && interceptPendingCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
+                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full border border-warning/40 bg-warning/25 px-1 font-semibold text-[10px] text-warning-foreground leading-none dark:border-warning dark:bg-warning dark:text-warning-foreground">
                     {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
                   </span>
                 )}

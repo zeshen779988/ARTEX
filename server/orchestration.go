@@ -42,9 +42,17 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.findingCheckTools()...) // 反证验证(verifier)host 工具
 	tools = append(tools, s.platformTools()...)     // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
+	tools = append(tools, s.cveTools()...)          // CVE 公开漏洞查询(lookup_cve),按 tools 表绑定 worker/planner
+	tools = append(tools, s.cveAnalystTools()...)   // CVE 场景研判(读快照/写结论),绑 cve_analyst
+	tools = append(tools, s.revEngTools()...)       // 逆向分析(十六进制/字符串/PE 结构),绑 reverse_analyst
 	if s.stage != nil {
 		tools = append(tools, s.stageShareTool()) // 受管文件投递(F13),默认绑 worker
 	}
+	if s.oast != nil {
+		tools = append(tools, s.oastTools()...) // 托管带外测试(OAST),默认绑 worker
+	}
+	tools = append(tools, s.knowledgeTools()...) // 离线知识库检索(ARTEX_KNOWLEDGE_DIRS),默认绑 worker+planner
+	tools = append(tools, s.templateTools()...) // nuclei 模板检索(ARTEX_TEMPLATE_DIRS),默认绑 worker+planner
 	tools = append(tools, s.sessionTools()...) // 立足点会话工具(期 1a),默认绑 worker
 	tools = append(tools, s.credentialTools()...) // 凭据工具(期 2),默认绑 worker
 	tools = append(tools, s.tunnelTools()...)    // 隧道四件套(期 3a),默认绑 worker
@@ -493,6 +501,10 @@ func (s *Server) seedOrchestrationTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
 	}
+	for _, t := range s.cveTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["worker","planner"]`))
+	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
 	s.seedPlannerDefaultBindings()
@@ -666,7 +678,7 @@ func (s *Server) reseedPlannerPrompt() {
 // SeedPromptIfEmpty 首插入only,旧库已有版本收不到,故用版本管理【追加一个新版本】并切过去,旧版本仍保留在历史里可找回。
 // settings flag 守卫 → 只做一次。全新库无需处理。与 reseedGoalsPrompt 完全同构。
 func (s *Server) reseedWorkerPrompt() {
-	const flag = "worker_prompt_compact_v4"
+	const flag = "worker_prompt_cve_hypothesis_v6"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -687,7 +699,7 @@ func (s *Server) reseedWorkerPrompt() {
 		log.Printf("[prompts] worker 提示词重刷为新默认失败: %v", err)
 		return
 	}
-	log.Printf("[prompts] worker 提示词已追加新默认版本(查上下文段收敛为 list_assets/list_findings,去掉 list_facts/node_detail/asset_neighbors,一次性)")
+	log.Printf("[prompts] worker 提示词已追加新默认版本(加入 lookup_cve 公开漏洞假设清单,一次性)")
 }
 
 // reporterToolCallMessage 必须无条件要求先读一次 get_finding_traffic 再写报告。

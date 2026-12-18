@@ -51,12 +51,14 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 			if data, rerr := os.ReadFile(legacy); rerr == nil {
 				if werr := os.WriteFile(path, data, 0o600); werr == nil {
 					_ = os.Remove(legacy)
+					secureKeyFilePermissions(path)
 					log.Printf("[auth] JWT key 已从 %s 迁移到 %s（移出可浏览工作区）", legacy, path)
 				}
 			}
 		}
 	}
 	if data, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
+		secureKeyFilePermissions(path) // tighten installs created before ACL fencing
 		return []byte(strings.TrimSpace(string(data))), nil
 	}
 	buf := make([]byte, 32)
@@ -70,6 +72,7 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	if err := os.WriteFile(path, buf, 0600); err != nil {
 		return nil, fmt.Errorf("write jwt key: %w", err)
 	}
+	secureKeyFilePermissions(path)
 	log.Printf("[auth] 新 JWT key 已写入 %s", path)
 	return buf, nil
 }
@@ -141,8 +144,25 @@ func extractToken(r *http.Request) string {
 // /api/auth/* and /api/health are exempt.
 // 无 Bearer 头时接受一次性 ?ticket=(SSE 专用,60s 有效、用后即焚);
 // 旧的 ?token= 形式已移除(token 不应进 URL/访问日志)。
+// noAuthEnabled 报告是否处于免登录模式。开关来自环境变量 ARTEX_NO_AUTH：
+// 非空且不为 off/0/false 时生效。默认关闭，只有显式设置才放开。
+func noAuthEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_NO_AUTH"))) {
+	case "", "off", "0", "false", "no":
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 免登录模式：ARTEX_NO_AUTH 非空时跳过 JWT 校验（本地单人自用场景）。
+		// 只关认证这一层；门控(ARTEX_GATE)、scope 约束、拦截规则各自独立生效。
+		if noAuthEnabled() {
+			h.ServeHTTP(w, r)
+			return
+		}
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" {
 			h.ServeHTTP(w, r)

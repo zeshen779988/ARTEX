@@ -403,6 +403,76 @@ export interface Company {
   scope?: ScopeRow[];
 }
 
+// ---- ICP 查询（公司资产）----
+
+// 一条备案记录：主体、备案号、性质、站点域名与审核时间。
+export interface ICPRecord {
+  unit: string;
+  icp: string;
+  nature: string;
+  domain: string;
+  site_name?: string;
+  audit_time?: string;
+  source: string;
+}
+
+// 一个已发现/已解析的域名。sources 为发现来源（ICP 备案/搜索引擎/被动 DNS/
+// 本地资产/DNS 解析），existing 表示资产库中是否已存在。
+export interface ICPDomain {
+  domain: string;
+  ips: string[];
+  sources: string[];
+  existing: boolean;
+  root: string;
+}
+
+export interface ICPQueryResult {
+  query: string;
+  mode: "company" | "domain" | "icp" | "ip";
+  company: string;
+  searched_company?: string;
+  records: ICPRecord[];
+  domains: ICPDomain[];
+  ip_count: number;
+  warnings: string[];
+  elapsed_ms: number;
+  // 查询默认自动入库：后端在返回结果前已写入企业/域名/IP，并回填 existing。
+  sync?: ICPSyncResult;
+}
+
+export interface ICPSettings {
+  apihz_id: string;
+  apihz_key_set: boolean;
+  using_defaults: boolean;
+  provider: string;
+}
+
+export interface ICPSyncDomainInput {
+  domain: string;
+  ips: string[];
+}
+
+export interface ICPSyncResult {
+  company_id: number;
+  company: string;
+  company_created: boolean;
+  scope: {
+    added: number;
+    skipped: number;
+    invalid: number;
+    errors?: string[];
+  };
+  assets: {
+    root_domain: number;
+    subdomain: number;
+    ip: number;
+  };
+  warnings: string[];
+  errors: string[];
+  // 后端逐条 upsert 失败的域名：这些行同步后仍不应标记为「已入库」。
+  failed_domains?: string[];
+}
+
 // ---- Exploration graph (per task) ----
 export type ExploreKind = "task" | "begin" | "goal" | "intent" | "fact" | "finding" | "hint" | "digest";
 export type GoalState = "open" | "met" | "abandoned";
@@ -885,11 +955,140 @@ export interface TrafficHost {
   count: number;
 }
 
+// ---- Emergency Response (应急响应攻击大屏) ----
+export interface AttackEvent {
+  id: string;
+  ts: number;
+  source_ip: string;
+  target: string;
+  target_ip?: string;
+  method: string;
+  path: string;
+  status: number;
+  direction: string;
+  dir_label: string;
+  tech: string;
+  evidence?: string;
+  severity: string;
+  task_id?: string;
+  finding_id?: string;
+  note?: string;
+}
+
+export interface AttackSource {
+  ip: string;
+  event_count: number;
+  first_ts: number;
+  last_ts: number;
+  max_severity: string;
+  directions: Record<string, number>;
+  techniques: Record<string, number>;
+  targets: string[];
+  status: string;
+  note?: string;
+  blocked: boolean;
+}
+
+export interface AttackTarget {
+  target: string;
+  target_ip?: string;
+  host: string;
+  port?: number;
+  task_id?: string;
+  first_ts: number;
+  last_ts: number;
+  event_count: number;
+  source_count: number;
+  max_severity: string;
+  directions: Record<string, number>;
+  sources: AttackSource[];
+  findings: number;
+  escalated: boolean;
+  status: string;
+  untracked: boolean;
+}
+
+export interface ERTimelinePoint {
+  ts: number;
+  label: string;
+  total: number;
+  critical: number;
+  high: number;
+}
+
+export interface ERBucket {
+  key: string;
+  label: string;
+  count: number;
+}
+
+export interface ERFinding {
+  id: string;
+  name: string;
+  severity: string;
+  status: string;
+  target: string;
+  vulnclass: string;
+  task_id?: string;
+  created_at: string;
+}
+
+export interface ERTask {
+  id: string;
+  name: string;
+  status: string;
+  last_activity?: number;
+  goal?: string;
+  events?: number;
+  findings?: number;
+  control: string;
+}
+
+export interface ERCoverage {
+  traffic_enabled: boolean;
+  traffic_events: number;
+  tracked_ips: number;
+  untracked_ips: number;
+  findings: number;
+  active_tasks: number;
+  last_event_ts: number;
+  hint?: string;
+}
+
+export interface ERSummary {
+  events: number;
+  sources: number;
+  targets: number;
+  escalated: number;
+  critical: number;
+  high: number;
+  untracked_events: number;
+  active_tasks: number;
+  findings: number;
+}
+
+export interface ERResponse {
+  generated_at: number;
+  coverage: ERCoverage;
+  summary: ERSummary;
+  targets: AttackTarget[];
+  sources: AttackSource[];
+  recent: AttackEvent[];
+  timeline: ERTimelinePoint[];
+  findings: ERFinding[];
+  tasks: ERTask[];
+  attack_dirs: ERBucket[];
+  response_mode: string;
+}
+
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
   agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
   llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
+  // 全局背景壁纸（系统配置 → 全局背景）：有图时为带版本参数的图片 URL，空=未设置。
+  background_url?: string;
+  background_updated_at?: string;
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_enabled: boolean;
@@ -904,6 +1103,9 @@ export interface Settings {
   // 全局出口代理(http/https/socks5，可带 user:pass)，所有目标流量走它。开启流量捕获时作为
   // MITM 上游；关闭捕获时直接注入 agent 的 bash/WebFetch。空=直连。
   global_proxy?: string;
+  // VPN 出口代理：只让 LLM(模型)请求走它。填本机 VPN 客户端的混合端口即可(如 7890)，
+  // 后端会规整成 http://127.0.0.1:7890。空=模型直连。
+  vpn_egress_proxy?: string;
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
   workers?: number; // 并发工作 agent 数(默认3)；对之后启动的任务生效
   // 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
@@ -1525,6 +1727,31 @@ export interface ShellSession {
   created_by_task?: number;
 }
 
+/** GET /api/webshell/payloads 的一种可生成马型。 */
+export interface WebshellPayloadSpec {
+  lang: string;
+  label: string;
+  kind: string;
+  ext: string;
+  desc: string;
+}
+
+/** GET /api/webshell/payload 渲染出的马体。 */
+export interface WebshellPayload {
+  lang: string;
+  label: string;
+  kind: string;
+  filename: string;
+  content: string;
+  /** 明文马的 POST 字段名（加密马不返回）。 */
+  password?: string;
+  /** 加密马会话密钥（登记时填进「密钥」栏）。 */
+  key_b64?: string;
+  key_digest?: string;
+  mode?: string;
+  hint?: string;
+}
+
 /** POST /api/sessions/{id}/exec 的结果。 */
 export interface SessionExecResult {
   stdout: string;
@@ -1589,4 +1816,102 @@ export interface InterceptExecution {
   session: string;
   seq: number;
   items: Activity[];
+}
+
+// ---- CVE 公开漏洞库（Agent 配置 → CVE 漏洞库）----
+// 数据来自 NVD 2.0 API 的本地镜像；命中只代表「公开信息匹配」，不是已确认漏洞。
+export interface CVEEntry {
+  cve_id: string;
+  description: string;
+  published?: string;
+  last_modified?: string;
+  cvss_score: number;
+  severity: string;
+  cpe: string[];
+  refs: string[];
+  source: string;
+  local_only?: boolean;
+  updated_at?: string;
+}
+
+export interface CVEListResult {
+  entries: CVEEntry[];
+  total: number;
+  mirror_total: number;
+}
+
+export interface CVESettings {
+  nvd_api_key_masked: string;
+  has_api_key: boolean;
+  mirror_total: number;
+}
+
+// ---- CVE 场景研判 ----
+// 用户挑一条公开 CVE + 给出目标与诉求，内置 cve_analyst agent 判定是否适配。
+// 结论只落在这条记录里，不改任何 finding 状态。
+export type CVEVerdict = "" | "fitting" | "not_fitting" | "inconclusive";
+export type CVEAssessmentStatus = "pending" | "running" | "completed" | "failed" | "stopped";
+
+export interface CVEAssessment {
+  id: number;
+  cve_id: string;
+  target: string;
+  request: string;
+  conversation_id?: number | null;
+  status: CVEAssessmentStatus;
+  verdict: CVEVerdict;
+  summary: string;
+  evidence: string;
+  error: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+// 逆向管理：一次二进制上传记录（文件本体在服务器，页面按 offset 分页读十六进制）。
+export interface ReverseSession {
+  id: number;
+  file_name: string;
+  file_size: number;
+  sha256: string;
+  file_type: string;
+  conversation_id?: number | null;
+  created_at: string;
+}
+
+// 逆向 Agent 小队：一个外部 CLI Agent（Claude Code / Codex / Cursor / WorkBuddy）。
+export interface RevEngAgent {
+  id: number;
+  key: string;
+  name: string;
+  description: string;
+  invoke_command: string;
+  check_command: string;
+  probe_prompt: string;
+  match_pattern: string;
+  enabled: boolean;
+  is_primary: boolean;
+  last_check_at?: string | null;
+  last_check_ok: boolean;
+  last_check_output: string;
+  last_match_at?: string | null;
+  last_match_ok: boolean;
+  last_match_output: string;
+  updated_at: string;
+}
+
+// 小队群聊流的一条消息（user 为用户输入,agent 为某个 Agent 的回复）。
+// phase: relay 模式的环节标识（plan=主指挥计划 / work=成员接力执行 / decision=主指挥最终决策）。
+export interface SquadMessage {
+  id: number;
+  role: "user" | "agent" | "system";
+  agent_key: string;
+  content: string;
+  status: "" | "pending" | "running" | "done" | "error";
+  phase: "" | "plan" | "work" | "decision";
+  output: string;
+  error: string;
+  session_id: number;
+  created_at: string;
+  finished_at?: string | null;
 }

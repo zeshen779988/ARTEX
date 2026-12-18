@@ -17,6 +17,7 @@ import { toast } from "sonner";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
+import { PageHeader } from "@/components/page-header";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -39,6 +40,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { toneClasses } from "@/lib/status";
 import type { TrafficDetail, TrafficExchange, TrafficHost, TrafficResp } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -60,16 +62,27 @@ function fmtBytes(n: number) {
   return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
+// 状态码语义着色：2xx=success、3xx=info、4xx=warning、5xx=destructive。
 function statusTone(status: number) {
-  if (status >= 500) return "text-red-500";
-  if (status >= 400) return "text-amber-500";
-  if (status >= 300) return "text-blue-500";
-  if (status >= 200) return "text-emerald-500";
+  if (status >= 500) return "text-destructive";
+  if (status >= 400) return "text-warning";
+  if (status >= 300) return "text-info";
+  if (status >= 200) return "text-success";
   return "text-muted-foreground";
 }
 
+// HTTP 方法统一 neutral 软徽章（GET/POST 不再上色，颜色留给状态）。
 function MethodBadge({ method }: { method: string }) {
-  return <Badge className="shrink-0 font-mono">{method}</Badge>;
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 font-mono font-medium text-xs",
+        toneClasses.neutral,
+      )}
+    >
+      {method}
+    </span>
+  );
 }
 
 // Older captures may predate Host persistence because net/http keeps Host
@@ -93,6 +106,8 @@ function requestWithHost(raw: string, exchange: TrafficExchange): string {
 // single page, which would only ever list the methods on that page.
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const PAGE_SIZES = [25, 50, 100, 200];
+// 首屏加载骨架行数（表格形态，禁 spinner 居中白屏）。
+const SKELETON_KEYS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6", "sk-7", "sk-8"];
 type HostCountSortDirection = "asc" | "desc";
 
 export default function TrafficPage() {
@@ -196,8 +211,10 @@ export default function TrafficPage() {
       setPage(0);
       setReloadTick((t) => t + 1);
     })
-      .catch(() => {
-        // Keep the confirmation open so the user can retry a failed deletion.
+      .catch((e) => {
+        // Keep the confirmation open so the user can retry a failed deletion,
+        // but make the failure visible instead of silently doing nothing.
+        toast.error("删除失败：" + ((e as Error).message || "请稍后重试"));
       })
       .finally(() => setDeleting(false));
   };
@@ -235,29 +252,29 @@ export default function TrafficPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">流量</h1>
-          <p className="text-muted-foreground text-sm">全局录制代理 · 所有 HTTP 往来</p>
-        </div>
-        <div className="flex items-center gap-4 text-sm">
+      <PageHeader
+        title="流量"
+        description="全局录制代理 · 所有 HTTP 往来"
+        badges={
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
-              traffic?.enabled
-                ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                : "border-transparent bg-muted text-muted-foreground",
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium text-xs",
+              traffic?.enabled ? toneClasses.green : toneClasses.neutral,
             )}
           >
             <RadioTowerIcon className="size-3.5" />
             {traffic?.enabled ? "录制中" : "已停用"}
           </span>
-          {traffic?.proxy && <span className="font-mono text-xs text-muted-foreground">{traffic.proxy}</span>}
-          <span className="text-xs text-muted-foreground">
-            共 <span className="tabular-nums">{traffic?.count ?? 0}</span> 条
-          </span>
-        </div>
-      </div>
+        }
+        stats={
+          <>
+            {traffic?.proxy && <span className="font-mono">{traffic.proxy}</span>}
+            <span>
+              共 <strong>{traffic?.count ?? 0}</strong> 条
+            </span>
+          </>
+        }
+      />
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -469,51 +486,60 @@ export default function TrafficPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {exchanges.map((e) => (
-                  <TableRow
-                    key={e.id}
-                    className={cn("cursor-pointer", selected?.id === e.id && "bg-accent hover:bg-accent")}
-                    onClick={() => setSelected(e)}
-                  >
-                    <TableCell>
-                      <Checkbox
-                        aria-label={`选择流量 ${e.id}`}
-                        checked={selectedFlows.has(e.id)}
-                        onClick={(event) => event.stopPropagation()}
-                        onCheckedChange={(checked) =>
-                          setSelectedFlows((previous) => {
-                            const next = new Set(previous);
-                            if (checked === true) next.add(e.id);
-                            else next.delete(e.id);
-                            return next;
-                          })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(e.ts)}</TableCell>
-                    <TableCell className="font-mono text-xs">{e.host}</TableCell>
-                    <TableCell>
-                      <MethodBadge method={e.method} />
-                    </TableCell>
-                    <TableCell className="max-w-0">
-                      <span className="block truncate font-mono text-xs">{e.url}</span>
-                    </TableCell>
-                    <TableCell>
-                      <span className={cn("font-mono text-xs font-semibold tabular-nums", statusTone(e.status))}>
-                        {e.status}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
-                  </TableRow>
-                ))}
-                {exchanges.length === 0 && (
+                {traffic === null &&
+                  SKELETON_KEYS.map((key) => (
+                    <TableRow key={key}>
+                      <TableCell colSpan={8}>
+                        <div className="h-4 animate-pulse rounded-md bg-muted" />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                {traffic !== null && exchanges.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                      {traffic === null ? "加载中…" : "没有匹配的流量。"}
+                    <TableCell colSpan={8} className="py-12 text-center text-muted-foreground text-sm">
+                      没有匹配的流量。
                     </TableCell>
                   </TableRow>
                 )}
+                {traffic !== null &&
+                  exchanges.map((e) => (
+                    <TableRow
+                      key={e.id}
+                      className={cn("cursor-pointer", selected?.id === e.id && "bg-accent hover:bg-accent")}
+                      onClick={() => setSelected(e)}
+                    >
+                      <TableCell>
+                        <Checkbox
+                          aria-label={`选择流量 ${e.id}`}
+                          checked={selectedFlows.has(e.id)}
+                          onClick={(event) => event.stopPropagation()}
+                          onCheckedChange={(checked) =>
+                            setSelectedFlows((previous) => {
+                              const next = new Set(previous);
+                              if (checked === true) next.add(e.id);
+                              else next.delete(e.id);
+                              return next;
+                            })
+                          }
+                        />
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(e.ts)}</TableCell>
+                      <TableCell className="font-mono text-xs">{e.host}</TableCell>
+                      <TableCell>
+                        <MethodBadge method={e.method} />
+                      </TableCell>
+                      <TableCell className="max-w-0">
+                        <span className="block truncate font-mono text-xs">{e.url}</span>
+                      </TableCell>
+                      <TableCell>
+                        <span className={cn("font-mono text-xs font-semibold tabular-nums", statusTone(e.status))}>
+                          {e.status}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
+                      <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
+                    </TableRow>
+                  ))}
               </TableBody>
             </Table>
           </div>

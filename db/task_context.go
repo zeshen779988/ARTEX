@@ -10,6 +10,12 @@ import (
 
 const IntentBlockedLLMQuota = "llm_quota_exhausted"
 
+// IntentBlockedLLMAuth marks an intent whose run died because the LLM endpoint
+// rejected our credentials (401/403/invalid key). Unlike quota exhaustion this is
+// always a configuration error: the engine freezes claims for a cooldown and
+// reopens these intents on every probe generation (see Engine.llmAuthHeld).
+const IntentBlockedLLMAuth = "llm_auth_failed"
+
 // TaskLLMProfile is one ordered entry in a task's explicit failover chain.
 type TaskLLMProfile struct {
 	ProfileID   int64      `json:"profile_id"`

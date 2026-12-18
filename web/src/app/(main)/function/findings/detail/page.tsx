@@ -12,6 +12,8 @@ import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
+import { SectionEmpty } from "@/components/section-empty";
+import { SeverityBadge } from "@/components/severity-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +62,7 @@ function FindingDetailInner() {
   const contextTaskId = searchParams.get("context_task") ?? "";
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [tab, setTab] = React.useState("overview");
 
   const load = React.useCallback(() => {
@@ -67,10 +70,16 @@ function FindingDetailInner() {
       setLoaded(true);
       return;
     }
+    setLoadError(null);
     api
       .getFinding(id, contextTaskId || undefined)
       .then((f) => setFinding(f))
-      .catch(() => setFinding(null))
+      .catch((e) => {
+        // Distinguish "暂无此发现" from "接口失败" — the old code rendered a
+        // failed request as 未找到, which sent users hunting for missing data.
+        setFinding(null);
+        setLoadError((e as Error).message || "网络请求失败");
+      })
       .finally(() => setLoaded(true));
   }, [contextTaskId, id]);
   React.useEffect(() => {
@@ -113,15 +122,33 @@ function FindingDetailInner() {
 
   if (!finding) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? `未找到发现 ${id}` : "加载中…"}</p>
-        {loaded && (
-          <Button asChild variant="outline">
-            <Link href="/function/findings">
-              <ArrowLeftIcon /> 返回发现列表
-            </Link>
-          </Button>
-        )}
+      <div className="flex flex-1 flex-col items-center justify-center p-10">
+        <SectionEmpty
+          icon={ShieldAlertIcon}
+          title={!loaded ? "加载中…" : loadError ? `加载失败：${loadError}` : `未找到发现 ${id}`}
+          action={
+            loaded ? (
+              <>
+                {loadError && (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setLoaded(false);
+                      load();
+                    }}
+                  >
+                    重试
+                  </Button>
+                )}
+                <Button asChild variant="outline">
+                  <Link href="/function/findings">
+                    <ArrowLeftIcon /> 返回发现列表
+                  </Link>
+                </Button>
+              </>
+            ) : undefined
+          }
+        />
       </div>
     );
   }
@@ -145,7 +172,7 @@ function FindingDetailInner() {
           </h1>
           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">#{finding.id}</code>
           <Separator orientation="vertical" className="mx-1 h-4" />
-          <StatusBadge domain="severity" value={finding.severity} dot />
+          <SeverityBadge value={finding.severity} />
           <StatusBadge domain="finding" value={finding.status} dot />
           {finding.inherited && finding.source_task_id && (
             <Badge variant="outline">来源任务 #{finding.source_task_id} · 只读</Badge>
@@ -231,11 +258,11 @@ function FindingDetailInner() {
                 {/* 严重等级 */}
                 <FieldRow label="严重等级">
                   {finding.inherited ? (
-                    <StatusBadge domain="severity" value={finding.severity} dot />
+                    <SeverityBadge value={finding.severity} />
                   ) : (
                     <Select value={finding.severity} onValueChange={(v) => changeSeverity(v as Severity)}>
                       <SelectTrigger size="sm" className="h-7 w-auto border-none px-1 shadow-none focus-visible:ring-0">
-                        <StatusBadge domain="severity" value={finding.severity} dot />
+                        <SeverityBadge value={finding.severity} />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
                         <SelectGroup>
