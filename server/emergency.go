@@ -75,7 +75,11 @@ func classifyAttack(rawURL string, body []byte) (dir, tech, evidence string) {
 		hay += "\n" + strings.ToLower(dec)
 	}
 	if len(body) > 0 {
-		hay += "\n" + strings.ToLower(string(body))
+		bs := string(body)
+		hay += "\n" + strings.ToLower(bs)
+		if dec, err := url.QueryUnescape(bs); err == nil {
+			hay += "\n" + strings.ToLower(dec)
+		}
 	}
 	for _, r := range attackRules {
 		for _, kw := range r.re {
@@ -711,9 +715,20 @@ func loadTrafficEvents(tr *traffic.Traffic) ([]*erEvent, error) {
 	if err != nil {
 		return nil, err
 	}
+	// URL 分类不出的记录（多为 POST 表单）再按请求体补判一次：只取这些 id 的正文。
+	var otherIDs []string
+	for _, r := range rows {
+		if dir, _, _ := classifyAttack(r.URL, nil); dir == attackDirOther {
+			otherIDs = append(otherIDs, r.ID)
+		}
+	}
+	bodies := map[string][]byte{}
+	if len(otherIDs) > 0 {
+		bodies = tr.RequestBodies(otherIDs)
+	}
 	out := make([]*erEvent, 0, len(rows))
 	for _, r := range rows {
-		dir, tech, evidence := classifyAttack(r.URL, nil)
+		dir, tech, evidence := classifyAttack(r.URL, bodies[r.ID])
 		host := r.Host
 		if u, err := url.Parse(r.URL); err == nil && u.Host != "" {
 			host = u.Host
@@ -733,7 +748,7 @@ func loadTrafficEvents(tr *traffic.Traffic) ([]*erEvent, error) {
 		ev := AttackEvent{
 			ID:        r.ID,
 			TS:        r.TS,
-			SourceIP:  "",
+			SourceIP:  r.SourceIP,
 			Target:    target,
 			Method:    r.Method,
 			Path:      path,
@@ -820,15 +835,18 @@ func (s *ERSnapshot) MergeData(d *ERData) {
 		s.Targets[i].Untracked = !tracked[host] && !tracked[s.Targets[i].Target]
 	}
 	trackedN, untrackedN := 0, 0
+	untrackedEvents := 0
 	for _, t := range s.Targets {
 		if t.Untracked {
 			untrackedN++
+			untrackedEvents += t.EventCount
 		} else {
 			trackedN++
 		}
 	}
 	s.Coverage.TrackedIPs = trackedN
 	s.Coverage.UntrackedIPs = untrackedN
+	s.Summary.UntrackedEvents = untrackedEvents
 
 	// 发现：作为攻击定位依据，并回填到目标卡片。
 	findings := make([]ERFinding, 0, len(d.Findings))
@@ -925,8 +943,11 @@ func (s *Server) collectERData() *ERData {
 	}
 	pg := s.m.pg
 	if as := s.m.Assets(); as != nil {
-		if assets, err := as.QueryByType("ip", 2000, 0); err == nil {
-			d.Assets = assets
+		// 受控资产判定要覆盖 IP / 根域 / 子域 / 服务（只取 ip 会误报“未受控”）。
+		for _, typ := range []string{"ip", "root_domain", "subdomain", "service"} {
+			if assets, err := as.QueryByType(typ, 2000, 0); err == nil {
+				d.Assets = append(d.Assets, assets...)
+			}
 		}
 	}
 	// 发现（列表，最近 500 条）

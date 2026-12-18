@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS exchanges (
   content_type TEXT,
   req_len      INTEGER,
   resp_len     INTEGER,
-  path         TEXT
+  path         TEXT,
+  src_ip       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ex_host ON exchanges(host);
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
@@ -181,6 +182,11 @@ func Open(dir, addr string) (*Traffic, error) {
 		}
 	}
 	if _, err := db.Exec(indexSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// 迁移旧库：src_ip 列（应急响应按源 IP 归因）缺失时补列；旧数据回落为空串。
+	if err := ensureSrcIPColumn(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -664,6 +670,48 @@ func (t *Traffic) SetRecordHook(h RecordHook) {
 	t.wmu.Unlock()
 }
 
+// ensureSrcIPColumn 确保 exchanges 表有 src_ip 列（旧库 ALTER 补列，幂等）。
+func ensureSrcIPColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(exchanges)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "src_ip" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE exchanges ADD COLUMN src_ip TEXT`)
+	return err
+}
+
+// flowSourceIP 取发起该请求的客户端地址（代理侧看到的 peer IP）。
+func flowSourceIP(f *mproxy.Flow) string {
+	if f == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil || f.ConnContext.ClientConn.Conn == nil {
+		return ""
+	}
+	a := f.ConnContext.ClientConn.Conn.RemoteAddr()
+	if a == nil {
+		return ""
+	}
+	s := a.String()
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		return h
+	}
+	return s
+}
+
 // record persists one exchange entirely in SQLite: metadata, bodies and the
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
@@ -697,10 +745,10 @@ func (t *Traffic) record(f *mproxy.Flow) {
 
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,src_ip)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
 		id, now.Unix(), host, method, tmpl, url, f.Response.StatusCode, ct,
-		len(f.Request.Body), len(f.Response.Body))
+		len(f.Request.Body), len(f.Response.Body), flowSourceIP(f))
 	if err != nil {
 		log.Printf("[traffic] 记录 %s 失败（写索引）：%v", url, err)
 		return
@@ -1018,6 +1066,7 @@ type ExchangeMeta struct {
 	ContentType string `json:"content_type"`
 	RespLen     int    `json:"resp_len"`
 	Path        string `json:"path"`
+	SourceIP    string `json:"source_ip"`
 }
 
 // Search returns paged exchange metadata (never bodies).
@@ -1025,7 +1074,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	if size <= 0 || size > 500 {
 		size = 100
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges`
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COALESCE(src_ip,'') FROM exchanges`
 	args := []any{}
 	if host != "" {
 		q += ` WHERE host=?`
@@ -1041,7 +1090,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	var out []ExchangeMeta
 	for rows.Next() {
 		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SourceIP); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -1112,7 +1161,7 @@ func (t *Traffic) Page(host, method, q string, page, size int) (rows []ExchangeM
 	if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COALESCE(src_ip,'') FROM exchanges` +
 		where + ` ORDER BY ts DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -1122,12 +1171,50 @@ func (t *Traffic) Page(host, method, q string, page, size int) (rows []ExchangeM
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SourceIP); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)
 	}
 	return rows, total, rs.Err()
+}
+
+// RequestBodies returns inline request bodies for the given exchange ids (only
+// rows whose body is stored inline; spilled bodies return nil). Used by the
+// emergency-response classifier to classify requests whose URL alone has no
+// attack signature (e.g. POST bodies).
+func (t *Traffic) RequestBodies(ids []string) map[string][]byte {
+	out := make(map[string][]byte, len(ids))
+	if len(ids) == 0 {
+		return out
+	}
+	const maxIDs = 200
+	for start := 0; start < len(ids); start += maxIDs {
+		end := start + maxIDs
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			ph[i] = "?"
+			args[i] = id
+		}
+		rs, err := t.db.Query(`SELECT id, req_body FROM exchange_bodies WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
+		if err != nil {
+			continue
+		}
+		for rs.Next() {
+			var id string
+			var body []byte
+			if err := rs.Scan(&id, &body); err == nil && len(body) > 0 {
+				out[id] = body
+			}
+		}
+		rs.Close()
+	}
+	return out
 }
 
 // Get returns the full request/response text of one exchange. Bodies come from
@@ -1857,7 +1944,7 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 	if page < 0 {
 		page = 0
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COALESCE(src_ip,'') FROM exchanges WHERE 1=1`
 	args := []any{}
 	if host != "" {
 		hostName, port, err := normalizeSearchHost(host)
@@ -1904,7 +1991,7 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 	var out []ExchangeMeta
 	for rows.Next() {
 		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SourceIP); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
